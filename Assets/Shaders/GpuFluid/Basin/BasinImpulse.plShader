@@ -8,11 +8,15 @@ ALL
 #include <Shaders/GpuFluid/GpuFluidFloatMode.hlsli>
 #include <Shaders/GpuFluid/Basin/GpuFluidBasinConstants.h>
 
-// Pushes the basin's water down (a negative height) or up in a smooth bump: what lands in it (a falling jet, a splash)
-// or moves through it (a wake). Added to the current heights only, so the bump starts at rest and spreads as a ring.
+// Pushes the basin's water down (a negative height) or up in a smooth bump: what lands in it (a splash) or moves through
+// it (a wake). Added to the current heights only, so the bump starts at rest and spreads as a ring.
+// With a negative radius it holds the water instead: the heights and the ones before move a share of the way to the
+// given height (a jet's crater, the mound over a source under water). Held every frame, that stays put and damps the
+// water there rather than pumping more and more motion into it.
 // One thread per column of the bump's square, from column GpuFluidBasinDims.zw.
 
 RWByteAddressBuffer GpuFluidBasinHeight;
+RWByteAddressBuffer GpuFluidBasinHeightOld;
 ByteAddressBuffer GpuFluidBasinDepth;
 
 GPU_FLUID_KERNEL_CAPS
@@ -32,13 +36,23 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
   const float dx = BASIN_CONST(GpuFluidBasinGrid).x;
   const float4 impulse = BASIN_CONST(GpuFluidBasinImpulse);
   const float2 position = (float2(c) + 0.5) * dx;
-  const float r = length(position - impulse.xy) / max(impulse.z, 1.0e-4);
+  const bool bHold = impulse.z < 0.0;
+  const float r = length(position - impulse.xy) / max(abs(impulse.z), 1.0e-4);
   if (r >= 1.0)
     return;
 
   // Smooth cosine bump: full at the centre, zero with zero slope at the radius.
   const float shape = 0.5 + 0.5 * cos(r * 3.14159265);
   const float maxHeight = BASIN_CONST(GpuFluidBasinLevel).z;
+  if (bHold)
+  {
+    const float share = 0.25 * shape;
+    const float h = asfloat(GpuFluidBasinHeight.Load(index * 4));
+    const float hOld = asfloat(GpuFluidBasinHeightOld.Load(index * 4));
+    GpuFluidBasinHeight.Store(index * 4, asuint(lerp(h, impulse.w, share)));
+    GpuFluidBasinHeightOld.Store(index * 4, asuint(lerp(hOld, impulse.w, share)));
+    return;
+  }
   const float h = asfloat(GpuFluidBasinHeight.Load(index * 4)) + impulse.w * shape;
   GpuFluidBasinHeight.Store(index * 4, asuint(clamp(h, -maxHeight, maxHeight)));
 }

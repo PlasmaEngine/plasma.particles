@@ -9,13 +9,16 @@ ALL
 #include <Shaders/GpuFluid/Basin/GpuFluidBasinConstants.h>
 
 // One step of the basin's waves: the linear shallow-water wave equation on the column heights,
-//   h_new = h + (h - h_old) (1 - damping) + (c dt / dx)^2 (sum of the 4 neighbours - 4 h),   c^2 = g depth,
-// in place of h_old (each thread reads only its own old height). A neighbour the water does not reach, or past the
-// basin's edge, takes the column's own height: the wave reflects there.
+//   h_new = h + v (1 - damping) + (c dt / dx)^2 L(h) + viscosity L(v),   v = h - h_old,   c^2 = g depth,
+// L the sum of the 4 neighbours minus 4 times the column. The viscosity term damps short waves strongly (as the square
+// of their wave number) and long ones hardly at all: ripples of a few columns, which the grid carries poorly, die out
+// instead of piling up into noise. A neighbour the water does not reach, or past the basin's edge, takes the column's
+// own values: the wave reflects there. Heights near the largest wave height are bent towards it smoothly, not clipped.
 
-RWByteAddressBuffer GpuFluidBasinHeight;   // h (read only here; written state, like every height buffer of the pass)
-RWByteAddressBuffer GpuFluidBasinHeightOld; // h_old in, h_new out
-ByteAddressBuffer GpuFluidBasinDepth;      // water depth per column (m), <= 0: no water
+RWByteAddressBuffer GpuFluidBasinHeight;    // h (read only here; written state, like every height buffer of the pass)
+RWByteAddressBuffer GpuFluidBasinHeightOld; // h_old (read only)
+RWByteAddressBuffer GpuFluidBasinHeightNew; // h_new out
+ByteAddressBuffer GpuFluidBasinDepth;       // water depth per column (m), <= 0: no water
 
 uint ColumnIndex(int2 c) { return (uint)c.x + BASIN_CONST(GpuFluidBasinDims).x * (uint)c.y; }
 
@@ -39,20 +42,25 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
   const float depth = asfloat(GpuFluidBasinDepth.Load(index * 4));
   if (depth <= 0.0)
   {
-    GpuFluidBasinHeightOld.Store(index * 4, asuint(0.0));
+    GpuFluidBasinHeightNew.Store(index * 4, asuint(0.0));
     return;
   }
 
   const float h = asfloat(GpuFluidBasinHeight.Load(index * 4));
   const float hOld = asfloat(GpuFluidBasinHeightOld.Load(index * 4));
 
-  float laplacian = 0.0;
+  const float v = h - hOld;
+  float laplacian = 0.0, velocityLaplacian = 0.0;
   const int2 offsets[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
   [unroll] for (uint i = 0; i < 4; ++i)
   {
     const int2 n = c + offsets[i];
-    const float hn = IsWater(n) ? asfloat(GpuFluidBasinHeight.Load(ColumnIndex(n) * 4)) : h;
+    if (!IsWater(n))
+      continue;
+    const uint ni = ColumnIndex(n);
+    const float hn = asfloat(GpuFluidBasinHeight.Load(ni * 4));
     laplacian += hn - h;
+    velocityLaplacian += (hn - asfloat(GpuFluidBasinHeightOld.Load(ni * 4))) - v;
   }
 
   const float dx = BASIN_CONST(GpuFluidBasinGrid).x;
@@ -63,10 +71,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
   // At most 0.45, under the scheme's limit of 0.5 for the 2D stencil.
   const float courant = min(gravity * speedDepth * dt * dt / (dx * dx), 0.45);
 
-  const float maxHeight = BASIN_CONST(GpuFluidBasinLevel).z;
-  float hNew = h + (h - hOld) * (1.0 - damping) + courant * laplacian;
-  hNew = clamp(hNew, -maxHeight, maxHeight);
+  const float viscosity = BASIN_CONST(GpuFluidBasinImpulse).x;
+  const float maxHeight = max(BASIN_CONST(GpuFluidBasinLevel).z, 1.0e-3);
+  float hNew = h + v * (1.0 - damping) + courant * laplacian + viscosity * velocityLaplacian;
+  hNew = maxHeight * tanh(hNew / maxHeight);
   if (!(abs(hNew) <= maxHeight)) // NaN
     hNew = 0.0;
-  GpuFluidBasinHeightOld.Store(index * 4, asuint(hNew));
+  GpuFluidBasinHeightNew.Store(index * 4, asuint(hNew));
 }

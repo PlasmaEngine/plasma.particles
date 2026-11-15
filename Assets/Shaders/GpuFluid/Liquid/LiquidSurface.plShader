@@ -25,10 +25,20 @@ DestBlend0 = Blend_One
 BlendOpAlpha0 = BlendOp_Max
 SourceBlendAlpha0 = Blend_One
 DestBlendAlpha0 = Blend_One
-#else
+#endif
+
+#if GPU_FLUID_LIQUID_DRAW == GPU_FLUID_LIQUID_DRAW_SHADE
 // Front faces into colour, depth tested against the opaque scene and written, so what comes after composites at the
 // liquid's depth.
 CullMode = CullMode_Back
+DepthTest = true
+DepthWrite = true
+BlendingEnabled0 = false
+#endif
+
+#if GPU_FLUID_LIQUID_DRAW == GPU_FLUID_LIQUID_DRAW_UNDER
+// A flood basin's surface seen from below, with the camera in its water: its back faces, depth tested and written.
+CullMode = CullMode_Front
 DepthTest = true
 DepthWrite = true
 BlendingEnabled0 = false
@@ -54,6 +64,7 @@ struct VS_OUT
   float4 Position : SV_Position;
   float3 WorldPosition : TEXCOORD0;
   float3 Normal : TEXCOORD1;
+  float Wet : TEXCOORD2;
 #if CAMERA_MODE == CAMERA_MODE_STEREO
   uint RenderTargetArrayIndex : SV_RenderTargetArrayIndex;
 #endif
@@ -81,6 +92,7 @@ VS_OUT main(uint VertexID : SV_VertexID, uint InstanceID : SV_InstanceID)
   ret.Position = mul(GetWorldToScreenMatrix(), float4(world, 1.0));
   ret.WorldPosition = world;
   ret.Normal = normal.xyz;
+  ret.Wet = position.w; // flood basins: 0 where the plane sank into a solid; liquid volumes: 1
   return ret;
 }
 
@@ -96,6 +108,7 @@ struct PS_IN
   float4 Position : SV_Position;
   float3 WorldPosition : TEXCOORD0;
   float3 Normal : TEXCOORD1;
+  float Wet : TEXCOORD2;
 #if CAMERA_MODE == CAMERA_MODE_STEREO
   uint RenderTargetArrayIndex : SV_RenderTargetArrayIndex;
 #endif
@@ -129,7 +142,12 @@ float main(PS_IN input) : SV_Target0
 Texture2DArray GpuFluidLiqSceneColor BIND_GROUP(BG_RENDER_PASS);
 Texture2DArray GpuFluidLiqBackDepth BIND_GROUP(BG_RENDER_PASS);
 
+#include <Shaders/GpuFluid/Liquid/GpuFluidLiquidWater.hlsli>
+
 #define LIQ_DRAW(Name) GET_PUSH_CONSTANT(plGpuFluidLiquidDrawConstants, Name)
+
+// How far reflections are traced (m).
+#define LIQ_REFLECTION_DISTANCE 30.0
 
 float3 ProjectToScreen(float3 worldPosition, out bool out_bValid)
 {
@@ -137,18 +155,6 @@ float3 ProjectToScreen(float3 worldPosition, out bool out_bValid)
   out_bValid = clip.w > 1.0e-4;
   const float3 ndc = clip.xyz / max(clip.w, 1.0e-4);
   return float3(ndc.xy * float2(0.5, -0.5) + 0.5, ndc.z);
-}
-
-/// Fresnel reflectance of a dielectric (unpolarised), light arriving from the side with index 1.
-float DielectricFresnel(float cosI, float ior)
-{
-  const float sinT2 = (1.0 - cosI * cosI) / (ior * ior);
-  if (sinT2 >= 1.0)
-    return 1.0;
-  const float cosT = sqrt(1.0 - sinT2);
-  const float rs = (cosI - ior * cosT) / (cosI + ior * cosT);
-  const float rp = (ior * cosI - cosT) / (ior * cosI + cosT);
-  return saturate(0.5 * (rs * rs + rp * rp));
 }
 
 /// GGX specular of a light of unit irradiance (times n.l), with the Smith height-correlated visibility.
@@ -167,6 +173,55 @@ float GgxSpecular(float3 n, float3 v, float3 l, float alpha)
   return distribution * visibility * nol;
 }
 
+/// The probes / sky light arriving along a direction.
+float3 EnvironmentAlong(float3 worldPosition, float3 direction, float3 viewDirection, float roughness, plPerClusterData clusterData)
+{
+  // ComputeReflection looks along the mirror of the view direction: the half vector of the two makes it this one.
+  const float3 halfVector = normalize(direction + viewDirection);
+  float3 environment = ComputeReflection(worldPosition, halfVector, roughness, viewDirection, clusterData);
+  if (dot(environment, float3(1, 1, 1)) <= 1.0e-6)
+    environment = EvaluateAmbientCube(SkyIrradianceTexture, SkyIrradianceIndex, direction).rgb * INV_PI;
+  return environment;
+}
+
+/// The scene along a direction: what the screen shows there where the trace finds it, the environment elsewhere.
+/// out_distance is the hit's distance (LIQ_REFLECTION_DISTANCE without one), out_confidence how much of the result
+/// is the screen's.
+float3 TraceOrEnvironment(float3 worldPosition, float3 direction, float3 viewDirection, float roughness, plPerClusterData clusterData, float2 pixel, uint eye,
+  out float out_distance, out float out_confidence)
+{
+  const float3 environment = EnvironmentAlong(worldPosition, direction, viewDirection, roughness, clusterData);
+  const uint steps = (uint)LIQ_DRAW(GpuFluidDrawParams).z;
+  float2 hitUv;
+  if (WaterTraceScreen(worldPosition + direction * 0.02, direction, LIQ_REFLECTION_DISTANCE, steps, InterleavedGradientNoise(pixel), hitUv, out_distance, out_confidence))
+    return lerp(environment, WaterSceneColor(hitUv, eye), out_confidence);
+  out_confidence = 0.0;
+  return environment;
+}
+
+/// The normal with the ripples added on surfaces that face up (or down, from below).
+float3 AddRipples(float3 normal, float3 worldPosition)
+{
+  const float strength = LIQ_DRAW(GpuFluidDrawSurface).y;
+  if (strength <= 0.0)
+    return normal;
+  const float upness = saturate(abs(normal.z) * 2.0 - 1.0);
+  const float2 slope = WaterRippleSlope(worldPosition.xy, GlobalTime, strength * upness);
+  return normalize(normal + float3(-slope, 0.0) * sign(normal.z));
+}
+
+float3 DebugColor(uint debugView, float3 normal, float path, float maxThickness)
+{
+  if (debugView == 1)
+    return (normal * 0.5 + 0.5) * 0.2 / max(PreExposure, 1.0e-30);
+  return saturate(path / max(maxThickness, 1.0e-3)).xxx * 0.2 / max(PreExposure, 1.0e-30);
+}
+
+#if GPU_FLUID_LIQUID_DRAW == GPU_FLUID_LIQUID_DRAW_SHADE
+
+// The surface seen from the air: Fresnel between the light coming up through the water (the scene behind, bent and
+// absorbed, plus the water's glow) and the reflection (the screen where the trace finds it, else the probes and sky),
+// the sun's specular.
 float4 main(PS_IN input) : SV_Target0
 {
 #if CAMERA_MODE == CAMERA_MODE_STEREO
@@ -183,13 +238,16 @@ float4 main(PS_IN input) : SV_Target0
   const float roughness = clamp(LIQ_DRAW(GpuFluidDrawScatter).w, 0.02, 1.0);
   const float maxThickness = LIQ_DRAW(GpuFluidDrawParams).x;
   const uint debugView = (uint)LIQ_DRAW(GpuFluidDrawParams).y;
+  const float level = LIQ_DRAW(GpuFluidDrawSurface).x;
+  const bool bFlatLevel = level > -1.0e20;
+  const float causticStrength = LIQ_DRAW(GpuFluidDrawSurface).w;
 
   const float3 worldPosition = input.WorldPosition;
   const float3 viewDirection = normalize(GetCameraPosition() - worldPosition);
   const float3 cameraForward = normalize(GetCameraDirForwards());
 
   // The normal of the level set, turned towards the camera where interpolation tipped it away at a silhouette.
-  float3 normal = normalize(input.Normal);
+  float3 normal = AddRipples(normalize(input.Normal), worldPosition);
   const float facing = dot(normal, viewDirection);
   if (facing < 0.05)
     normal = normalize(normal + viewDirection * (0.05 - facing));
@@ -227,7 +285,19 @@ float4 main(PS_IN input) : SV_Target0
       }
     }
   }
-  const float3 behind = GpuFluidLiqSceneColor.SampleLevel(LinearClampSampler, float3(refractedUv, eye), 0).rgb * SceneColorToAbsolute();
+  float3 behind = WaterSceneColor(refractedUv, eye);
+
+  // Under a flood basin's flat water the ground gets its light through the water above it: absorbed on the way down,
+  // the sun's share focused into caustics.
+  if (bFlatLevel)
+  {
+    const float rawDepth = GpuFluidLiqSceneDepth.Load(int4(int2(refractedUv * ViewportSize.xy), eye, 0)).r;
+    if (rawDepth < 1.0)
+    {
+      const float3 ground = ScreenCoordToWorldSpace(refractedUv, rawDepth);
+      behind = WaterSubmergedLight(behind, ground, level - ground.z, sigma, causticStrength, GlobalTime, input.Position.xy);
+    }
+  }
 
   // Beer-Lambert over the path through the liquid (to the back face, or to the opaque scene seen along the bent ray,
   // whichever is nearer).
@@ -236,29 +306,8 @@ float4 main(PS_IN input) : SV_Target0
   const float3 transmittance = exp(-sigma * path);
 
   // The sun: the brightest directional light, its shadow at the surface.
-  float3 sunDirection = float3(0, 0, 1);
-  float3 sunRadiance = float3(0, 0, 0);
-  if (BrightestDirectionalLightIndex < NumLights)
-  {
-    const plPerLightData lightData = perLightDataBuffer[BrightestDirectionalLightIndex];
-    if (GetLightType(lightData) == LIGHT_TYPE_DIR)
-    {
-      sunDirection = GetLightDirection(lightData);
-      float shadow = 1.0;
-      if (lightData.shadowDataOffsetAndFadeOut != 0)
-      {
-        const float noise = InterleavedGradientNoise(input.Position.xy);
-        float2 randomAngle;
-        sincos(noise * 2.0 * PI, randomAngle.x, randomAngle.y);
-        const float2x2 randomRotation = {randomAngle.x, -randomAngle.y, randomAngle.y, randomAngle.x};
-        float subsurfaceShadow = 1.0;
-        float3 debugColor;
-        shadow = saturate(CalculateShadowTerm(worldPosition, normal, sunDirection, 1.0, LIGHT_TYPE_DIR, lightData.shadowDataOffsetAndFadeOut, noise, randomRotation, 1.0,
-          subsurfaceShadow, debugColor));
-      }
-      sunRadiance = GetLightColor(lightData) * GetIntensity(lightData) * shadow;
-    }
-  }
+  float3 sunDirection, sunRadiance;
+  WaterSun(worldPosition, normal, input.Position.xy, sunDirection, sunRadiance);
 
   // In-scatter: the water's own faint glow, light from the sky and the sun scattered back out of the depth it has. A
   // grey scattering of 2/m sets how fast it builds up with the path, the scatter colour (an albedo) its tint.
@@ -267,33 +316,104 @@ float4 main(PS_IN input) : SV_Target0
   const float3 inScatter = scatterColor * volumeIrradiance * INV_PI * (1.0 - exp(-2.0 * path));
   const float3 transmitted = behind * transmittance + inScatter;
 
-  // Reflection: the probes / sky light along the mirror direction (turned up when it points into the ground, which a
-  // pool's surface would show as more liquid), and the sun's specular.
+  // Reflection along the mirror direction (turned up when it points into the ground, which a pool's surface would show
+  // as more liquid): the screen where the trace finds it, else the probes and sky; and the sun's specular.
   const plPerClusterData clusterData = GetClusterData(input.Position.xyw);
-  float3 reflectionNormal = normal;
+  float3 reflected = reflect(-viewDirection, normal);
+  if (reflected.z < 0.05)
   {
-    float3 r = reflect(-viewDirection, normal);
-    if (r.z < 0.05)
-    {
-      r.z = 0.05 + abs(r.z) * 0.5;
-      r = normalize(r);
-      reflectionNormal = normalize(r + viewDirection);
-    }
+    reflected.z = 0.05 + abs(reflected.z) * 0.5;
+    reflected = normalize(reflected);
   }
-  float3 environment = ComputeReflection(worldPosition, reflectionNormal, roughness, viewDirection, clusterData);
-  if (dot(environment, float3(1, 1, 1)) <= 1.0e-6)
-    environment = EvaluateAmbientCube(SkyIrradianceTexture, SkyIrradianceIndex, reflect(-viewDirection, reflectionNormal)).rgb * INV_PI;
-  const float fresnel = DielectricFresnel(noV, ior);
-  const float3 sunSpecular = sunRadiance * GgxSpecular(normal, viewDirection, sunDirection, roughness * roughness) * DielectricFresnel(saturate(dot(viewDirection, normalize(viewDirection + sunDirection))), ior);
+  float hitDistance, hitConfidence;
+  const float3 environment = TraceOrEnvironment(worldPosition, reflected, viewDirection, roughness, clusterData, input.Position.xy, eye, hitDistance, hitConfidence);
+  const float fresnel = WaterFresnel(noV, 1.0, ior);
+  const float3 sunSpecular = sunRadiance * GgxSpecular(normal, viewDirection, sunDirection, roughness * roughness) * WaterFresnel(saturate(dot(viewDirection, normalize(viewDirection + sunDirection))), 1.0, ior);
 
   float3 color = transmitted * (1.0 - fresnel) + environment * fresnel + sunSpecular;
 
-  if (debugView == 1)
-    color = (normal * 0.5 + 0.5) * 0.2 / max(PreExposure, 1.0e-30);
-  else if (debugView == 2)
-    color = saturate(path / max(maxThickness, 1.0e-3)).xxx * 0.2 / max(PreExposure, 1.0e-30);
+  if (debugView != 0)
+    color = DebugColor(debugView, normal, path, maxThickness);
 
   return float4(PreExpose(color), 1.0);
 }
+
+#endif
+
+#if GPU_FLUID_LIQUID_DRAW == GPU_FLUID_LIQUID_DRAW_UNDER
+
+// A flood basin's surface seen from below, the camera in its water: inside the cone of the critical angle the scene
+// above (bent), outside it the water's own depths mirrored (total internal reflection), and the water between the eye
+// and the surface over all of it. LiquidUnderwaterFog has fogged the rest of the view the same way.
+float4 main(PS_IN input) : SV_Target0
+{
+#if CAMERA_MODE == CAMERA_MODE_STEREO
+  s_ActiveCameraEyeIndex = input.RenderTargetArrayIndex;
+#endif
+  const uint eye = s_ActiveCameraEyeIndex;
+
+  const float ior = max(LIQ_DRAW(GpuFluidDrawOrigin).w, 1.0);
+  const float3 sigma = max(LIQ_DRAW(GpuFluidDrawAbsorption).xyz, 0.0);
+  const float3 scatterColor = LIQ_DRAW(GpuFluidDrawScatter).xyz;
+  const float roughness = clamp(LIQ_DRAW(GpuFluidDrawScatter).w, 0.02, 1.0);
+  const uint debugView = (uint)LIQ_DRAW(GpuFluidDrawParams).y;
+  const float level = LIQ_DRAW(GpuFluidDrawSurface).x;
+
+  const float3 camera = GetCameraPosition();
+  const float3 worldPosition = input.WorldPosition;
+  const float3 viewDirection = normalize(camera - worldPosition);
+
+  // The normal facing down into the water, towards the camera.
+  // Where the plane bends down into a wall or a stage (no water there) it keeps facing straight down: seen from below
+  // that strip runs along the walls under the waterline.
+  const float3 meshNormal = normalize(lerp(float3(0, 0, 1), normalize(input.Normal), saturate(input.Wet)));
+  float3 normal = AddRipples(-meshNormal, worldPosition);
+  const float facing = dot(normal, viewDirection);
+  if (facing < 0.05)
+    normal = normalize(normal + viewDirection * (0.05 - facing));
+  const float noV = saturate(dot(normal, viewDirection));
+
+  const plPerClusterData clusterData = GetClusterData(input.Position.xyw);
+  const float3 glowAtSurface = WaterGlow(worldPosition, 0.0, sigma, scatterColor, input.Position.xy);
+
+  // Out through the surface, bent away from the normal; none past the critical angle.
+  const float fresnel = WaterFresnel(noV, ior, 1.0);
+  float3 transmitted = float3(0, 0, 0);
+  const float3 refracted = refract(-viewDirection, normal, ior);
+  if (fresnel < 1.0 && dot(refracted, refracted) > 0.5)
+  {
+    float traceDistance, confidence;
+    transmitted = TraceOrEnvironment(worldPosition, normalize(refracted), viewDirection, roughness, clusterData, input.Position.xy, eye, traceDistance, confidence);
+  }
+
+  // Back down into the water: what the trace finds there, fogged over the way, else the water's depths.
+  const float3 mirrored = reflect(-viewDirection, normal);
+  float3 reflected = glowAtSurface;
+  {
+    float2 hitUv;
+    float traceDistance, confidence;
+    const uint steps = (uint)LIQ_DRAW(GpuFluidDrawParams).z;
+    if (WaterTraceScreen(worldPosition + mirrored * 0.02, mirrored, LIQ_REFLECTION_DISTANCE, steps, InterleavedGradientNoise(input.Position.xy), hitUv, traceDistance, confidence))
+    {
+      const float3 hit = worldPosition + mirrored * traceDistance;
+      const float3 hitColor = WaterSubmergedLight(WaterSceneColor(hitUv, eye), hit, level - hit.z, sigma, LIQ_DRAW(GpuFluidDrawSurface).w, GlobalTime, input.Position.xy);
+      reflected = lerp(glowAtSurface, WaterFog(hitColor, traceDistance, sigma, glowAtSurface), confidence);
+    }
+  }
+
+  float3 color = transmitted * (1.0 - fresnel) + reflected * fresnel;
+
+  // The water between the eye and the surface, lit as at the middle of the way.
+  const float3 middle = 0.5 * (camera + worldPosition);
+  const float3 glow = WaterGlow(float3(middle.xy, level), level - middle.z, sigma, scatterColor, input.Position.xy);
+  color = WaterFog(color, length(camera - worldPosition), sigma, glow);
+
+  if (debugView != 0)
+    color = DebugColor(debugView, normal, length(camera - worldPosition), 4.0);
+
+  return float4(PreExpose(color), 1.0);
+}
+
+#endif
 
 #endif

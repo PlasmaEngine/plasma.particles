@@ -221,6 +221,9 @@ public:
   /// False while the basin has no surface on the GPU yet.
   bool GetBasinPublish(plGpuFluidVolumeId id, plGpuFluidBasinPublish& out_publish) const;
 
+  /// The newest wave field read back from the basin (two to three frames late), null before the first.
+  plSharedPtr<const plGpuFluidBasinWaveField> GetBasinWaveField(plGpuFluidVolumeId id) const;
+
   plUInt32 GetNumVolumes() const;
 
   /// Frames a retired volume's resources outlive it.
@@ -231,7 +234,7 @@ private:
   struct LiquidVolume;
 
   void RecordLiquidVolumes(plRenderGraph& ref_graph, plUInt64 uiFrame, bool& inout_bAnyPass);
-  void RecordBasins(plRenderGraph& ref_graph, bool& inout_bAnyPass);
+  void RecordBasins(plRenderGraph& ref_graph, plUInt64 uiFrame, bool& inout_bAnyPass);
   void ReadLiquidStats(LiquidVolume& ref_volume);
 
   static void OnRenderEvent(const plRenderWorldRenderEvent& e);
@@ -276,6 +279,7 @@ private:
     bool m_bInputValid[2] = {false, false};
     bool m_bPublishable = false;
     plGpuFluidBasinPublish m_Publish;
+    plSharedPtr<const plGpuFluidBasinWaveField> m_pWaveField;
   };
   plHashTable<plGpuFluidVolumeId, plUniquePtr<BasinVolume>> m_Basins;
   struct RetiredBasin

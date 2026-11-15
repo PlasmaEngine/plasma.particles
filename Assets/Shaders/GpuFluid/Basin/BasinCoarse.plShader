@@ -1,0 +1,56 @@
+[PLATFORMS]
+ALL
+
+[PERMUTATIONS]
+
+[COMPUTESHADER]
+
+#include <Shaders/GpuFluid/GpuFluidFloatMode.hlsli>
+#include <Shaders/GpuFluid/Basin/GpuFluidBasinConstants.h>
+
+// The wave field for the CPU (floating bodies, gameplay): per coarse cell of factor x factor columns, the mean wave
+// height (m above the level), how fast it rises (m/s, from the last two steps) and the share of the cell's columns the
+// water reaches. Read back two to three frames late.
+
+RWByteAddressBuffer GpuFluidBasinHeight;    // the newest heights; read only (the pass keeps them in the written state)
+RWByteAddressBuffer GpuFluidBasinHeightOld; // the step before
+ByteAddressBuffer GpuFluidBasinDepth;
+RWByteAddressBuffer GpuFluidBasinCoarse;    // float4 per coarse cell
+
+GPU_FLUID_KERNEL_CAPS
+[numthreads(GPU_FLUID_BASIN_GROUP, GPU_FLUID_BASIN_GROUP, 1)]
+void main(uint3 dispatchThreadId : SV_DispatchThreadID)
+{
+  GPU_FLUID_KERNEL_MODES
+  const uint2 cell = dispatchThreadId.xy;
+  const uint2 coarse = BASIN_CONST(GpuFluidBasinDims).zw;
+  if (any(cell >= coarse))
+    return;
+
+  const uint2 columns = BASIN_CONST(GpuFluidBasinDims).xy;
+  const uint factor = (uint)BASIN_CONST(GpuFluidBasinImpulse).x;
+  const float invStepDt = 1.0 / max(BASIN_CONST(GpuFluidBasinGrid).z, 1.0e-5);
+
+  float height = 0.0, rise = 0.0, wet = 0.0;
+  for (uint y = 0; y < factor; ++y)
+  {
+    for (uint x = 0; x < factor; ++x)
+    {
+      const uint2 c = cell * factor + uint2(x, y);
+      if (any(c >= columns))
+        continue;
+      const uint index = c.x + columns.x * c.y;
+      if (asfloat(GpuFluidBasinDepth.Load(index * 4)) <= 0.0)
+        continue;
+      const float h = asfloat(GpuFluidBasinHeight.Load(index * 4));
+      const float old = asfloat(GpuFluidBasinHeightOld.Load(index * 4));
+      height += h;
+      rise += (h - old) * invStepDt;
+      wet += 1.0;
+    }
+  }
+
+  const float inv = wet > 0.0 ? 1.0 / wet : 0.0;
+  const uint outIndex = cell.x + coarse.x * cell.y;
+  GpuFluidBasinCoarse.Store4(outIndex * 16, asuint(float4(height * inv, rise * inv, wet / float(factor * factor), 0.0)));
+}

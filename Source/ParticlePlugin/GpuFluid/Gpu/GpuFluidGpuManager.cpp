@@ -351,7 +351,17 @@ bool plGpuFluidGpuManager::GetBasinPublish(plGpuFluidVolumeId id, plGpuFluidBasi
   return true;
 }
 
-void plGpuFluidGpuManager::RecordBasins(plRenderGraph& ref_graph, bool& inout_bAnyPass)
+plSharedPtr<const plGpuFluidBasinWaveField> plGpuFluidGpuManager::GetBasinWaveField(plGpuFluidVolumeId id) const
+{
+  PL_LOCK(m_Mutex);
+
+  const plUniquePtr<BasinVolume>* pVolume = nullptr;
+  if (!m_Basins.TryGetValue(id, pVolume))
+    return nullptr;
+  return (*pVolume)->m_pWaveField;
+}
+
+void plGpuFluidGpuManager::RecordBasins(plRenderGraph& ref_graph, plUInt64 uiFrame, bool& inout_bAnyPass)
 {
   const plUInt32 uiInputIndex = plRenderWorld::GetDataIndexForRendering();
 
@@ -377,7 +387,11 @@ void plGpuFluidGpuManager::RecordBasins(plRenderGraph& ref_graph, bool& inout_bA
       continue;
     }
 
-    inout_bAnyPass = volume.m_Solver.Record(ref_graph, volume.m_LastInput) || inout_bAnyPass;
+    plSharedPtr<plGpuFluidBasinWaveField> pField = PL_DEFAULT_NEW(plGpuFluidBasinWaveField);
+    if (volume.m_Solver.PollWaveField(*pField))
+      volume.m_pWaveField = pField;
+
+    inout_bAnyPass = volume.m_Solver.Record(ref_graph, volume.m_LastInput, uiFrame) || inout_bAnyPass;
 
     // Drawn from the next extraction on: the mesh it names is written by this frame's graph, before the views.
     if (volume.m_Solver.HasRecorded())
@@ -949,7 +963,7 @@ void plGpuFluidGpuManager::BeginRender(plUInt64 uiFrame)
   }
 
   RecordLiquidVolumes(graph, uiFrame, bAnyPass);
-  RecordBasins(graph, bAnyPass);
+  RecordBasins(graph, uiFrame, bAnyPass);
 
   if (bAnyPass)
     plRenderGraphManager::EnqueueRenderGraph(m_pGraph);

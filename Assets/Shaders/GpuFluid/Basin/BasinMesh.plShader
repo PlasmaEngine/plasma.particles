@@ -33,7 +33,7 @@ float ColumnHeight(int2 c, out float weight)
 /// The wave height at corner v: the mean of the water columns that share it. A corner no water column shares sinks
 /// below the level, into the solid there, so the plane does not fight a solid top that stands at the level (a stage
 /// the water just reaches).
-float CornerHeight(int2 v)
+float CornerHeight(int2 v, out bool out_bWet)
 {
   float sum = 0.0, count = 0.0, w;
   [unroll] for (uint i = 0; i < 4; ++i)
@@ -42,7 +42,14 @@ float CornerHeight(int2 v)
     sum += ColumnHeight(c, w);
     count += w;
   }
+  out_bWet = count > 0.0;
   return count > 0.0 ? sum / count : -GPU_FLUID_BASIN_DRY_SINK;
+}
+
+float CornerHeight(int2 v)
+{
+  bool bWet;
+  return CornerHeight(v, bWet);
 }
 
 GPU_FLUID_KERNEL_CAPS
@@ -57,7 +64,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 
   const float dx = BASIN_CONST(GpuFluidBasinGrid).x;
   const float level = BASIN_CONST(GpuFluidBasinLevel).x;
-  const float h = CornerHeight(v);
+  bool bWet;
+  const float h = CornerHeight(v, bWet);
 
   // Central differences of the corner heights (one-sided at the edges).
   const int2 lo = max(v - 1, int2(0, 0));
@@ -67,6 +75,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
   const float3 normal = normalize(float3(-dhdx, -dhdy, 1.0));
 
   const uint index = (uint)v.x + (uint)corners.x * (uint)v.y;
-  GpuFluidBasinVertices.Store4(index * GPU_FLUID_BASIN_VERTEX_BYTES, asuint(float4(float2(v) * dx, level + h, 1.0)));
+  // w: 1 where water reaches the corner, 0 where it sank into a solid (the surface's shading keeps those flat).
+  GpuFluidBasinVertices.Store4(index * GPU_FLUID_BASIN_VERTEX_BYTES, asuint(float4(float2(v) * dx, level + h, bWet ? 1.0 : 0.0)));
   GpuFluidBasinVertices.Store4(index * GPU_FLUID_BASIN_VERTEX_BYTES + 16, asuint(float4(normal, 0.0)));
 }

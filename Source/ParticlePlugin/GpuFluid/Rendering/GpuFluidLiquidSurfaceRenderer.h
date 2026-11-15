@@ -10,12 +10,15 @@
 ///
 /// Drawn by plGpuFluidLiquidPass (category LiquidSurface) in two draws: the back faces into a linear-depth target for
 /// the thickness, then the front faces into colour and depth. Nothing is read back: the draw arguments are on the GPU.
+/// A flood basin extracts the same data. While the camera is in a basin's water, the basin extracts into
+/// LiquidUnderside instead: its surface is drawn as seen from below, and the underwater fog covers the rest of the view.
 class PL_PARTICLEPLUGIN_DLL plGpuFluidLiquidSurfaceRenderData final : public plRenderData
 {
   PL_ADD_DYNAMIC_REFLECTION(plGpuFluidLiquidSurfaceRenderData, plRenderData);
 
 public:
   static plRenderData::Category LiquidSurface;
+  static plRenderData::Category LiquidUnderside;
 
   plGALBufferHandle m_hVertices; ///< per vertex float4 (domain-relative position, 1), float4 (normal, 0)
   plGALBufferHandle m_hQuads;    ///< per quad 4 vertex indices
@@ -30,6 +33,14 @@ public:
   float m_fRefractionStrength = 1.0f; ///< share of the thickness the bent ray is followed (1: to the back face)
   float m_fMaxThickness = 4.0f;
   plUInt32 m_uiDebugView = 0;
+
+  /// Flood basins only. m_fLevel is the flat water level as a world z; it is -FLT_MAX for a liquid volume.
+  /// m_WorldBox is the basin's world box, which bounds the underwater fog. The two strengths are for the ripples and
+  /// the caustics; 0 turns each off.
+  float m_fLevel = -plMath::MaxValue<float>();
+  plBoundingBox m_WorldBox = plBoundingBox::MakeInvalid();
+  float m_fRipples = 0.0f;
+  float m_fCaustics = 0.0f;
 };
 
 /// \brief Draws plGpuFluidLiquidSurfaceRenderData for plGpuFluidLiquidPass: vertex pulling from the solver's quads,

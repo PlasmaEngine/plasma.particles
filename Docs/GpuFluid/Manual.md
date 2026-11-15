@@ -57,15 +57,35 @@ burst pipe's jet, and drains into the basin where it lands.
 4. Drains in the box empty it while open (an orifice: discharge coefficient x area x sqrt(2 g head)).
 5. Rooms next to each other are a basin each. A `GpuFluid Flood Opening` box across the doorway (overlapping both basins;
    its bottom is the sill) lets the higher water flow into the lower until they stand level. Open closes it (a door).
-6. Waves come from jets landing, moving `GpuFluid Collider`s crossing the water (a floating crate, a character's legs) and
-   streams through openings, and reflect off walls and furniture. WaveStrength, WaveDamping and MaxWaveHeight tune them.
+6. Waves come from jets landing (a crater held down under the stream, splashes around it), sources under the water
+   welling up, moving `GpuFluid Collider`s and floating bodies crossing the water, and streams through openings, and
+   reflect off walls and furniture. WaveStrength, WaveDamping and MaxWaveHeight tune them.
+7. Dynamic physics bodies in the basin float by themselves (any physics engine: the forces go through
+   `plMsgPhysicsAddImpulse`). Each body's bounds are sampled at 27 points, each taking buoyancy against the simulated wave
+   surface there, the push of the waves' slope, drag against the water's motion (the waves' rise and fall, currents
+   towards open drains and openings and away from sources) and the push of jets landing on it. A body's density decides
+   how deep it floats: wood (450 kg/m^3) about half under, steel stays on the floor. Buoyancy, WaterDrag and Currents
+   tune them.
 
-Gameplay reads the water with `GetWorldLevel()`, `GetLevel()` and `GetVolume()`; `AddVolume()` and `AddWave()` change it.
-The stats `GpuFluid/Basin/<object name>/Level` and `Volume` show it. While editing, the basin draws its level and volume.
+Gameplay reads the water with `GetWorldLevel()`, `GetLevel()`, `GetVolume()`, `GetWaterHeightAt()` (level plus waves) and
+`GetCurrentAt()`; `AddVolume()`, `AddWave()` and `AddCurrent()` change it. The stats `GpuFluid/Basin/<object name>/Level`,
+`Volume` and `Floating` show it. While editing, the basin draws its level and volume.
 
-Not simulated: water spreading across a dry floor (the basin rises everywhere at once), breaking waves, water flowing over
-water, and an underwater view. The sample project `GpuFluidFloodHall` shows a 15 x 15 m hall and a side room flooding to
-about knee height.
+Not simulated: water spreading across a dry floor (the basin rises everywhere at once), breaking waves and water flowing
+over water. The sample project `GpuFluidFloodHall` shows a 15 x 15 m hall and a side room flooding from dry to the top of
+their walls, with floating crates and planks; its scene `FloodHallInside` stands in the hall as the water rises past the
+camera.
+
+### The water's look
+
+- Reflections are traced through the screen (walls, pillars, lamps in the water), falling back to the reflection probes
+  and the sky. `GpuFluid.Liquid.ScreenReflections` sets the trace steps (0: probes and sky only).
+- Light reaching the ground under a basin's water is absorbed on its way down, and the sun's share is focused into
+  caustics (Caustics). Small ripples break up the reflections (Ripples).
+- With the camera in a basin's water the view is fogged by it (Absorption, ScatterColor), the surface is seen from below
+  (the scene above inside the critical angle, the water's depths mirrored outside it) and the view wobbles a little.
+  Above or under the water is decided per pixel on a lens 2 cm in front of the camera, so a camera at the surface sees
+  both. Transparent effects under water are not fogged.
 
 ### GpuFluid Flood Basin
 
@@ -76,15 +96,19 @@ about knee height.
 | InitialLevel | 0 m | Water depth at the start and after a reset. |
 | DrainCoefficient | 0.6 | Discharge coefficient of its drains and openings. |
 | WaveDamping | 0.003 | Share of the wave motion lost per step. |
-| MaxWaveHeight | 0.12 m | Waves are clamped to it. |
+| MaxWaveHeight | 0.3 m | Waves are clamped to it. |
 | WaveStrength | 1 | Scales every wave source. |
-| Absorption, ScatterColor, SurfaceRoughness, RefractionStrength | flood water | The look, as on a liquid volume. |
+| Absorption, ScatterColor, SurfaceRoughness, RefractionStrength | flood water | The look, as on a liquid volume; Absorption and ScatterColor also set the underwater fog. |
+| Ripples, Caustics | 1 | Small ripples on the surface; sunlight focused on the ground under water. 0 turns them off. |
+| Buoyancy | 1 | Scales the lift on dynamic physics bodies; 0 turns all water forces on them off. |
+| WaterDrag | 1 | Drag coefficient of the water on floating bodies. |
+| Currents | 1 | Scales the currents towards drains and openings and away from sources. |
 
 ### GpuFluid Flood Opening
 
 | Property | Default | Description |
 | --- | --- | --- |
-| HalfExtents | 0.3 x 0.6 x 1 m | The opening; it must overlap two basins. Its bottom is the sill, its top caps the flow. |
+| HalfExtents | 0.3 x 0.6 x 1 m | The opening; it must overlap two basins. Its bottom is the sill, its top the lintel: once the water stands above it on both sides, it flows through the drowned opening until both are level. |
 | Open | on | Whether water passes (plMsgSetPlaying too). |
 
 ## Smoke

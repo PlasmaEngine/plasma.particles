@@ -6,6 +6,7 @@
 #include <RendererCore/Pipeline/SortingFunctions.h>
 #include <RendererCore/RenderContext/RenderContext.h>
 #include <Core/Graphics/Camera.h>
+#include <Foundation/Configuration/CVar.h>
 #include <Shaders/GpuFluid/Liquid/GpuFluidLiquidConstants.h>
 #include <Shaders/GpuFluid/Liquid/GpuFluidLiquidDrawConstants.h>
 
@@ -18,6 +19,9 @@ PL_END_DYNAMIC_REFLECTED_TYPE;
 // clang-format on
 
 plRenderData::Category plGpuFluidLiquidSurfaceRenderData::LiquidSurface = plRenderData::RegisterCategory("GpuFluidLiquidSurface", &plRenderSortingFunctions::BackToFrontThenByRenderData);
+plRenderData::Category plGpuFluidLiquidSurfaceRenderData::LiquidUnderside = plRenderData::RegisterCategory("GpuFluidLiquidUnderside", &plRenderSortingFunctions::BackToFrontThenByRenderData);
+
+plCVarInt cvar_GpuFluidLiquidScreenReflections("GpuFluid.Liquid.ScreenReflections", 24, plCVarFlags::Default, "Steps of the screen-space reflection trace on liquid surfaces (0: probes and sky only)");
 
 plGpuFluidLiquidSurfaceRenderer::plGpuFluidLiquidSurfaceRenderer()
 {
@@ -34,6 +38,7 @@ void plGpuFluidLiquidSurfaceRenderer::GetSupportedRenderDataTypes(plHybridArray<
 void plGpuFluidLiquidSurfaceRenderer::GetSupportedRenderDataCategories(plHybridArray<plRenderData::Category, 8>& ref_categories) const
 {
   ref_categories.PushBack(plGpuFluidLiquidSurfaceRenderData::LiquidSurface);
+  ref_categories.PushBack(plGpuFluidLiquidSurfaceRenderData::LiquidUnderside);
 }
 
 void plGpuFluidLiquidSurfaceRenderer::RenderBatch(const plRenderViewContext& renderViewContext, const plRenderPipelinePass* pPass, const plRenderDataBatch& batch) const
@@ -53,7 +58,10 @@ void plGpuFluidLiquidSurfaceRenderer::RenderBatch(const plRenderViewContext& ren
     constants.GpuFluidDrawOrigin = plVec4(pRenderData->m_vDomainOrigin.x, pRenderData->m_vDomainOrigin.y, pRenderData->m_vDomainOrigin.z, pRenderData->m_fIndexOfRefraction);
     constants.GpuFluidDrawAbsorption = plVec4(pRenderData->m_vAbsorption.x, pRenderData->m_vAbsorption.y, pRenderData->m_vAbsorption.z, pRenderData->m_fRefractionStrength);
     constants.GpuFluidDrawScatter = plVec4(pRenderData->m_vScatterColor.x, pRenderData->m_vScatterColor.y, pRenderData->m_vScatterColor.z, pRenderData->m_fRoughness);
-    constants.GpuFluidDrawParams = plVec4(pRenderData->m_fMaxThickness, static_cast<float>(pRenderData->m_uiDebugView), 0.0f, 0.0f);
+    const float fReflectionSteps = static_cast<float>(plMath::Clamp(cvar_GpuFluidLiquidScreenReflections.GetValue(), 0, 128));
+    constants.GpuFluidDrawParams = plVec4(pRenderData->m_fMaxThickness, static_cast<float>(pRenderData->m_uiDebugView), fReflectionSteps, 0.0f);
+    const float fLevel = pRenderData->m_fLevel > -1.0e20f ? pRenderData->m_fLevel : -1.0e30f;
+    constants.GpuFluidDrawSurface = plVec4(fLevel, pRenderData->m_fRipples, 0.0f, pRenderData->m_fCaustics);
     pContext->SetPushConstants("plGpuFluidLiquidDrawConstants", constants);
 
     plBindGroupBuilder& bindGroup = pContext->GetBindGroup(PL_GAL_BIND_GROUP_DRAW_CALL);

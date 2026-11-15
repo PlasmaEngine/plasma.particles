@@ -2,6 +2,7 @@
 
 #include <Foundation/Types/RefCounted.h>
 #include <Foundation/Types/SharedPtr.h>
+#include <ParticlePlugin/GpuFluid/Gpu/GpuFluidReadback.h>
 #include <ParticlePlugin/ParticlePluginDLL.h>
 #include <RendererCore/Shader/ShaderResource.h>
 #include <RendererFoundation/RendererFoundationDLL.h>
@@ -32,7 +33,30 @@ struct plGpuFluidBasinFrameInput
   plSharedPtr<const plGpuFluidBasinDepths> m_pDepths;
 
   /// Bumps added before the steps: xy centre (m, from the basin's corner), z radius (m), w height (m, negative pushes down).
+  /// A negative radius holds the water there towards height w instead (a jet's crater, a mound over a source).
   plHybridArray<plVec4, 16> m_Impulses;
+};
+
+/// \brief A flood basin's wave field as the CPU sees it, two to three frames late: per coarse cell (m_fCellSize, from
+/// the basin's minimum corner) the mean wave height above the level (m), how fast it rises (m/s) and the share of the
+/// cell the water reaches. Floating bodies and gameplay sample it.
+class PL_PARTICLEPLUGIN_DLL plGpuFluidBasinWaveField : public plRefCounted
+{
+public:
+  plVec2U32 m_vCells = plVec2U32::MakeZero();
+  float m_fCellSize = 0.2f;
+  plDynamicArray<plVec4> m_Cells; ///< x height, y rise, z wet share
+  plUInt64 m_uiFrame = 0;
+
+  struct Sample
+  {
+    float m_fHeight = 0.0f; ///< m above the level
+    float m_fRise = 0.0f;   ///< m/s
+    plVec2 m_vSlope = plVec2::MakeZero();
+  };
+
+  /// Bilinear, at a position relative to the basin's minimum corner (m). Cells the water does not reach count as flat.
+  Sample SampleAt(const plVec2& vPosition) const;
 };
 
 /// The surface mesh in the liquid surface pass's layout (plGpuFluidLiquidSurfaceRenderData).
@@ -56,8 +80,11 @@ public:
   void Destroy();
   bool IsCreated() const { return m_bCreated; }
 
-  /// Adds the frame's passes to the graph. False when nothing was recorded.
-  bool Record(plRenderGraph& ref_graph, const plGpuFluidBasinFrameInput& input);
+  /// Adds the frame's passes to the graph, with a readback of the wave field. False when nothing was recorded.
+  bool Record(plRenderGraph& ref_graph, const plGpuFluidBasinFrameInput& input, plUInt64 uiFrame);
+
+  /// The newest wave field read back since the last call, if one arrived.
+  bool PollWaveField(plGpuFluidBasinWaveField& out_field);
 
   /// True once a frame was recorded: the mesh then holds a surface.
   bool HasRecorded() const { return m_bRecorded; }
@@ -73,15 +100,23 @@ private:
   plUInt64 m_uiLastTick = 0;
   bool m_bHasTick = false;
 
-  plGALBufferHandle m_hHeight[2]; ///< the current heights and the ones before, swapped every step
+  plGALBufferHandle m_hHeight[3]; ///< the current heights, the ones before and the next step's, rotated every step
   plUInt32 m_uiCurrent = 0;
+  plUInt32 m_uiOld = 1;
   plGALBufferHandle m_hDepth;
   plSharedPtr<const plGpuFluidBasinDepths> m_pUploadedDepths;
   plGALBufferHandle m_hVertices;
   plGALBufferHandle m_hQuads;
   plGALBufferHandle m_hDrawArgs;
 
+  plVec2U32 m_vCoarse = plVec2U32::MakeZero();
+  plUInt32 m_uiCoarseFactor = 4;
+  plGALBufferHandle m_hCoarse;
+  plGpuFluidReadbackRing m_CoarseReadback;
+  plDynamicArray<plUInt8> m_CoarseScratch;
+
   plShaderResourceHandle m_hWaveShader;
+  plShaderResourceHandle m_hCoarseShader;
   plShaderResourceHandle m_hImpulseShader;
   plShaderResourceHandle m_hMeshShader;
 };

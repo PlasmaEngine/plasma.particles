@@ -1,5 +1,6 @@
 #include <ParticlePlugin/ParticlePluginPCH.h>
 
+#include <Core/Graphics/Camera.h>
 #include <Core/ResourceManager/ResourceManager.h>
 #include <ParticlePlugin/GpuFluid/Rendering/GpuFluidLiquidPass.h>
 #include <ParticlePlugin/GpuFluid/Rendering/GpuFluidLiquidSurfaceRenderer.h>
@@ -12,6 +13,7 @@
 #include <RendererCore/RenderGraph/RenderGraphContext.h>
 #include <RendererCore/RenderGraph/RenderGraphPassBuilder.h>
 #include <RendererFoundation/CommandEncoder/CommandEncoder.h>
+#include <Shaders/GpuFluid/Liquid/GpuFluidLiquidDrawConstants.h>
 
 // clang-format off
 PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plGpuFluidLiquidPass, 1, plRTTIDefaultAllocator<plGpuFluidLiquidPass>)
@@ -54,6 +56,7 @@ plGpuFluidLiquidPass::plGpuFluidLiquidPass()
   : plForwardRenderPass("GpuFluidLiquidPass")
 {
   m_hDepthCopyShader = plResourceManager::LoadResource<plShaderResource>("Shaders/GpuFluid/Liquid/LiquidDepthCopy.plShader");
+  m_hUnderwaterFogShader = plResourceManager::LoadResource<plShaderResource>("Shaders/GpuFluid/Liquid/LiquidUnderwaterFog.plShader");
 }
 
 plGpuFluidLiquidPass::~plGpuFluidLiquidPass() = default;
@@ -97,7 +100,24 @@ plStatus plGpuFluidLiquidPass::AddRenderPasses(const plViewData& viewData, const
   const plRenderGraphTextureHandle hBackDepth = ref_graph.CreateTexture(MakeTargetDesc(colorDesc, plGALResourceFormat::RHalf));
 
   const plRenderData::Category category = plGpuFluidLiquidSurfaceRenderData::LiquidSurface;
-  auto HasLiquid = [this, category]() { return GetPipeline()->GetRenderDataBatchesWithCategory(category).GetBatchCount() > 0; };
+  const plRenderData::Category underside = plGpuFluidLiquidSurfaceRenderData::LiquidUnderside;
+  auto HasUnderside = [this, underside]() { return GetPipeline()->GetRenderDataBatchesWithCategory(underside).GetBatchCount() > 0; };
+  auto HasLiquid = [this, category, HasUnderside]() { return GetPipeline()->GetRenderDataBatchesWithCategory(category).GetBatchCount() > 0 || HasUnderside(); };
+
+  // Lighting binds the contact shadows (see plForwardRenderPass::AddRenderPasses).
+  auto DeclareLightingReads = [this, &ref_graph](plRenderGraphPassBuilder& ref_pass)
+  {
+    if (auto* pContactProvider = GetPipeline()->GetFrameDataProvider<plContactShadowDataProvider>())
+    {
+      const plGALTextureHandle hContactShadows = pContactProvider->GetTexture();
+      const plGALBufferHandle hSlotTable = pContactProvider->GetSlotTable();
+      if (!hContactShadows.IsInvalidated() && !hSlotTable.IsInvalidated() && plGALDevice::GetDefaultDevice()->GetTexture(hContactShadows) != nullptr)
+      {
+        ref_pass.ReadTexture(ref_graph.ImportTexture(hContactShadows), {}, plGALResourceState::ShaderRead, plGALShaderStageFlags::PixelShader);
+        ref_pass.ReadBuffer(ref_graph.ImportBuffer(hSlotTable), plGALResourceState::ShaderRead);
+      }
+    }
+  };
 
   // 1. The scene so far, single sampled: what the refraction looks through. A single-sampled source makes
   //    ResolveTexture a plain copy, which needs the copy states rather than the resolve states (D3D12 debug layer).
@@ -164,7 +184,86 @@ plStatus plGpuFluidLiquidPass::AddRenderPasses(const plViewData& viewData, const
       });
   }
 
-  // 4. Front faces, shaded, into colour and depth.
+  // The fog's basins: the one holding the camera (false without one) and a second one the view looks into (through a
+  // doorway).
+  auto GetFogConstants = [this, underside](const plRenderViewContext& renderViewContext, plGpuFluidLiquidFogConstants& out_constants)
+  {
+    if (renderViewContext.m_pCamera == nullptr)
+      return false;
+
+    const plVec3 vCamera = renderViewContext.m_pCamera->GetCenterPosition();
+    const plGpuFluidLiquidSurfaceRenderData* pBasins[2] = {nullptr, nullptr};
+    const plRenderDataBatchList batches = GetPipeline()->GetRenderDataBatchesWithCategory(underside);
+    for (plUInt32 uiBatch = 0; uiBatch < batches.GetBatchCount(); ++uiBatch)
+    {
+      for (auto it = batches.GetBatch(uiBatch).GetIterator<plGpuFluidLiquidSurfaceRenderData>(); it.IsValid(); ++it)
+      {
+        const plGpuFluidLiquidSurfaceRenderData* pData = it;
+        const plBoundingBox& box = pData->m_WorldBox;
+        const bool bHoldsCamera = box.IsValid() && vCamera.x >= box.m_vMin.x && vCamera.x <= box.m_vMax.x && vCamera.y >= box.m_vMin.y && vCamera.y <= box.m_vMax.y;
+        if (bHoldsCamera && pBasins[0] == nullptr)
+          pBasins[0] = pData;
+        else if (pBasins[1] == nullptr)
+          pBasins[1] = pData;
+      }
+    }
+    if (pBasins[0] == nullptr)
+      return false;
+
+    out_constants = {};
+    out_constants.GpuFluidFogBox0Min = plVec4(pBasins[0]->m_WorldBox.m_vMin, pBasins[0]->m_fLevel);
+    out_constants.GpuFluidFogBox0Max = plVec4(pBasins[0]->m_WorldBox.m_vMax, 0.0f);
+    if (pBasins[1] != nullptr && pBasins[1]->m_WorldBox.IsValid())
+    {
+      out_constants.GpuFluidFogBox1Min = plVec4(pBasins[1]->m_WorldBox.m_vMin, pBasins[1]->m_fLevel);
+      out_constants.GpuFluidFogBox1Max = plVec4(pBasins[1]->m_WorldBox.m_vMax, 0.0f);
+    }
+    else
+    {
+      out_constants.GpuFluidFogBox1Min = plVec4(0.0f, 0.0f, 0.0f, -1.0e30f);
+      out_constants.GpuFluidFogBox1Max = plVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    const plVec3 vSigma = pBasins[0]->m_vAbsorption;
+    out_constants.GpuFluidFogAbsorption = plVec4(vSigma.x, vSigma.y, vSigma.z, pBasins[0]->m_fCaustics);
+    out_constants.GpuFluidFogScatter = plVec4(pBasins[0]->m_vScatterColor.x, pBasins[0]->m_vScatterColor.y, pBasins[0]->m_vScatterColor.z, 0.0f);
+
+    return true;
+  };
+
+  // 4. With the camera in a flood basin's water: the scene so far seen through the water, over the colour. The basin's
+  //    surface seen from below (step 5) covers it where the view leaves the water.
+  {
+    auto pass = ref_graph.AddGraphicsPass("GpuFluid Underwater Fog");
+    pass.AddColorTarget(hColor);
+    pass.ReadTexture(hSceneColor, {}, plGALResourceState::ShaderRead, plGALShaderStageFlags::PixelShader);
+    pass.ReadTexture(hSceneDepth, {}, plGALResourceState::ShaderRead, plGALShaderStageFlags::PixelShader);
+    pass.SetStereoscopic(camera.IsStereoscopic());
+    DeclareLightingReads(pass);
+    pass.SetExecuteCallback([=](const plRenderGraphContext& ctx)
+      {
+        if (!HasUnderside())
+          return;
+        const plRenderViewContext& renderViewContext = *ctx.GetUserData<plRenderViewContext>();
+        plGpuFluidLiquidFogConstants constants;
+        if (!GetFogConstants(renderViewContext, constants))
+          return;
+
+        renderViewContext.UpdateViewport();
+        ClearRenderPassResources(renderViewContext);
+        SetupPermutationVars(renderViewContext);
+        SetupLighting(renderViewContext);
+        plRenderContext* pContext = renderViewContext.m_pRenderContext;
+        plBindGroupBuilder& bindGroup = pContext->GetBindGroup(PL_GAL_BIND_GROUP_RENDER_PASS);
+        bindGroup.BindTexture("GpuFluidLiqSceneColor", ctx.ResolveTexture(hSceneColor));
+        bindGroup.BindTexture("GpuFluidLiqSceneDepth", ctx.ResolveTexture(hSceneDepth));
+        pContext->BindShader(m_hUnderwaterFogShader);
+        pContext->SetPushConstants("plGpuFluidLiquidFogConstants", constants);
+        pContext->BindNullMeshBuffer(plGALPrimitiveTopology::Triangles, 1);
+        pContext->DrawMeshBuffer().IgnoreResult();
+      });
+  }
+
+  // 5. Front faces, shaded, into colour and depth; then the undersides of the basins the camera is under.
   {
     auto pass = ref_graph.AddGraphicsPass("GpuFluid Liquid Surface");
     pass.AddColorTarget(hColor);
@@ -174,17 +273,7 @@ plStatus plGpuFluidLiquidPass::AddRenderPasses(const plViewData& viewData, const
     pass.ReadTexture(hBackDepth, {}, plGALResourceState::ShaderRead, plGALShaderStageFlags::PixelShader);
     pass.SetStereoscopic(camera.IsStereoscopic());
     DeclareRenderObjectDependencies(ref_graph, pass);
-    // Lighting binds the contact shadows (see plForwardRenderPass::AddRenderPasses).
-    if (auto* pContactProvider = GetPipeline()->GetFrameDataProvider<plContactShadowDataProvider>())
-    {
-      const plGALTextureHandle hContactShadows = pContactProvider->GetTexture();
-      const plGALBufferHandle hSlotTable = pContactProvider->GetSlotTable();
-      if (!hContactShadows.IsInvalidated() && !hSlotTable.IsInvalidated() && plGALDevice::GetDefaultDevice()->GetTexture(hContactShadows) != nullptr)
-      {
-        pass.ReadTexture(ref_graph.ImportTexture(hContactShadows), {}, plGALResourceState::ShaderRead, plGALShaderStageFlags::PixelShader);
-        pass.ReadBuffer(ref_graph.ImportBuffer(hSlotTable), plGALResourceState::ShaderRead);
-      }
-    }
+    DeclareLightingReads(pass);
     pass.SetExecuteCallback([=](const plRenderGraphContext& ctx)
       {
         if (!HasLiquid())
@@ -200,6 +289,13 @@ plStatus plGpuFluidLiquidPass::AddRenderPasses(const plViewData& viewData, const
         bindGroup.BindTexture("GpuFluidLiqSceneDepth", ctx.ResolveTexture(hSceneDepth));
         bindGroup.BindTexture("GpuFluidLiqBackDepth", ctx.ResolveTexture(hBackDepth));
         RenderObjects(renderViewContext);
+        if (HasUnderside())
+        {
+          // Both sides: culling keeps the top where it faces the camera and the underside where that does.
+          RenderDataWithCategory(renderViewContext, plGpuFluidLiquidSurfaceRenderData::LiquidUnderside);
+          renderViewContext.m_pRenderContext->SetShaderPermutationVariable("GPU_FLUID_LIQUID_DRAW", "GPU_FLUID_LIQUID_DRAW_UNDER");
+          RenderDataWithCategory(renderViewContext, plGpuFluidLiquidSurfaceRenderData::LiquidUnderside);
+        }
       });
   }
 
@@ -220,6 +316,7 @@ plStatus plGpuFluidLiquidPass::AddRenderPassesInactive(const plViewData& viewDat
 void plGpuFluidLiquidPass::DeclareRenderObjectDependencies(plRenderGraph& ref_graph, plRenderGraphPassBuilder& ref_pass)
 {
   DeclareRendererDependenciesForCategory(plGpuFluidLiquidSurfaceRenderData::LiquidSurface, ref_graph, ref_pass);
+  DeclareRendererDependenciesForCategory(plGpuFluidLiquidSurfaceRenderData::LiquidUnderside, ref_graph, ref_pass);
 }
 
 void plGpuFluidLiquidPass::RenderObjects(const plRenderViewContext& renderViewContext)

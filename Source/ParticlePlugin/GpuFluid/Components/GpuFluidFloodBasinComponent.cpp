@@ -1,5 +1,6 @@
 #include <ParticlePlugin/ParticlePluginPCH.h>
 
+#include <Core/Interfaces/PhysicsQuery.h>
 #include <Core/Interfaces/PhysicsWorldModule.h>
 #include <Core/Messages/CommonMessages.h>
 #include <Core/Messages/UpdateLocalBoundsMessage.h>
@@ -16,14 +17,16 @@
 #include <ParticlePlugin/GpuFluid/Rendering/GpuFluidLiquidPass.h>
 #include <ParticlePlugin/GpuFluid/Rendering/GpuFluidLiquidSurfaceRenderer.h>
 #include <RendererCore/Debug/DebugRenderer.h>
+#include <Core/Graphics/Camera.h>
 #include <RendererCore/Pipeline/RenderDataManager.h>
+#include <RendererCore/Pipeline/View.h>
 #include <RendererCore/Utils/WorldGeoExtractionUtil.h>
 
 extern plCVarInt cvar_GpuFluidRebake;
 extern plCVarInt cvar_GpuFluidLiquidSurfaceDebug;
 
 // clang-format off
-PL_BEGIN_COMPONENT_TYPE(plGpuFluidFloodBasinComponent, 1, plComponentMode::Static)
+PL_BEGIN_COMPONENT_TYPE(plGpuFluidFloodBasinComponent, 2, plComponentMode::Static)
 {
   PL_BEGIN_PROPERTIES
   {
@@ -32,12 +35,17 @@ PL_BEGIN_COMPONENT_TYPE(plGpuFluidFloodBasinComponent, 1, plComponentMode::Stati
     PL_MEMBER_PROPERTY("InitialLevel", m_fInitialLevel)->AddAttributes(new plDefaultValueAttribute(0.0f), new plClampValueAttribute(0.0f, plVariant()), new plSuffixAttribute(" m")),
     PL_MEMBER_PROPERTY("DrainCoefficient", m_fDrainCoefficient)->AddAttributes(new plDefaultValueAttribute(0.6f), new plClampValueAttribute(0.0f, 1.0f)),
     PL_MEMBER_PROPERTY("WaveDamping", m_fWaveDamping)->AddAttributes(new plGroupAttribute("Waves"), new plDefaultValueAttribute(0.003f), new plClampValueAttribute(0.0f, 0.5f)),
-    PL_MEMBER_PROPERTY("MaxWaveHeight", m_fMaxWaveHeight)->AddAttributes(new plDefaultValueAttribute(0.12f), new plClampValueAttribute(0.0f, 2.0f), new plSuffixAttribute(" m")),
+    PL_MEMBER_PROPERTY("MaxWaveHeight", m_fMaxWaveHeight)->AddAttributes(new plDefaultValueAttribute(0.3f), new plClampValueAttribute(0.0f, 2.0f), new plSuffixAttribute(" m")),
     PL_MEMBER_PROPERTY("WaveStrength", m_fWaveStrength)->AddAttributes(new plDefaultValueAttribute(1.0f), new plClampValueAttribute(0.0f, 10.0f)),
     PL_MEMBER_PROPERTY("Absorption", m_vAbsorption)->AddAttributes(new plGroupAttribute("Look"), new plDefaultValueAttribute(plVec3(2.5f, 1.0f, 0.7f)), new plClampValueAttribute(plVec3(0.0f), plVariant()), new plSuffixAttribute(" 1/m")),
     PL_MEMBER_PROPERTY("ScatterColor", m_ScatterColor)->AddAttributes(new plDefaultValueAttribute(plColor(0.035f, 0.075f, 0.075f))),
     PL_MEMBER_PROPERTY("SurfaceRoughness", m_fSurfaceRoughness)->AddAttributes(new plDefaultValueAttribute(0.05f), new plClampValueAttribute(0.02f, 1.0f)),
     PL_MEMBER_PROPERTY("RefractionStrength", m_fRefractionStrength)->AddAttributes(new plDefaultValueAttribute(1.0f), new plClampValueAttribute(0.0f, 2.0f)),
+    PL_MEMBER_PROPERTY("Ripples", m_fRipples)->AddAttributes(new plDefaultValueAttribute(1.0f), new plClampValueAttribute(0.0f, 4.0f)),
+    PL_MEMBER_PROPERTY("Caustics", m_fCaustics)->AddAttributes(new plDefaultValueAttribute(1.0f), new plClampValueAttribute(0.0f, 4.0f)),
+    PL_MEMBER_PROPERTY("Buoyancy", m_fBuoyancy)->AddAttributes(new plGroupAttribute("Floating"), new plDefaultValueAttribute(1.0f), new plClampValueAttribute(0.0f, 4.0f)),
+    PL_MEMBER_PROPERTY("WaterDrag", m_fWaterDrag)->AddAttributes(new plDefaultValueAttribute(1.0f), new plClampValueAttribute(0.0f, 10.0f)),
+    PL_MEMBER_PROPERTY("Currents", m_fCurrents)->AddAttributes(new plDefaultValueAttribute(1.0f), new plClampValueAttribute(0.0f, 10.0f)),
   }
   PL_END_PROPERTIES;
   PL_BEGIN_MESSAGEHANDLERS
@@ -120,6 +128,11 @@ void plGpuFluidFloodBasinComponent::SerializeComponent(plWorldWriter& inout_stre
   s << m_ScatterColor;
   s << m_fSurfaceRoughness;
   s << m_fRefractionStrength;
+  s << m_fRipples;
+  s << m_fCaustics;
+  s << m_fBuoyancy;
+  s << m_fWaterDrag;
+  s << m_fCurrents;
 }
 
 void plGpuFluidFloodBasinComponent::DeserializeComponent(plWorldReader& inout_stream)
@@ -138,6 +151,14 @@ void plGpuFluidFloodBasinComponent::DeserializeComponent(plWorldReader& inout_st
   s >> m_ScatterColor;
   s >> m_fSurfaceRoughness;
   s >> m_fRefractionStrength;
+  if (inout_stream.GetComponentTypeVersion(GetStaticRTTI()) >= 2)
+  {
+    s >> m_fRipples;
+    s >> m_fCaustics;
+    s >> m_fBuoyancy;
+    s >> m_fWaterDrag;
+    s >> m_fCurrents;
+  }
 }
 
 void plGpuFluidFloodBasinComponent::OnActivated()
@@ -196,10 +217,182 @@ float plGpuFluidFloodBasinComponent::GetFreeArea() const
 
 void plGpuFluidFloodBasinComponent::AddWave(const plVec3& vWorldPosition, float fRadius, float fHeight)
 {
-  if (m_PendingWaves.GetCount() >= 16)
+  if (m_PendingWaves.GetCount() >= 32)
     return;
   const plVec3 vMin = GetWorldBox().m_vMin;
   m_PendingWaves.PushBack(plVec4(vWorldPosition.x - vMin.x, vWorldPosition.y - vMin.y, fRadius, fHeight * m_fWaveStrength));
+}
+
+void plGpuFluidFloodBasinComponent::AddCurrent(const plVec3& vWorldPosition, float fFlow)
+{
+  if (m_PendingCurrents.GetCount() < 16)
+    m_PendingCurrents.PushBack(plVec4(vWorldPosition.x, vWorldPosition.y, fFlow, 0.0f));
+}
+
+float plGpuFluidFloodBasinComponent::GetWaterHeightAt(const plVec2& vWorldPosition) const
+{
+  const plVec3 vMin = GetWorldBox().m_vMin;
+  float fWave = 0.0f;
+  if (m_pWaveField != nullptr)
+    fWave = m_pWaveField->SampleAt(vWorldPosition - plVec2(vMin.x, vMin.y)).m_fHeight;
+  return GetWorldLevel() + fWave;
+}
+
+plVec2 plGpuFluidFloodBasinComponent::GetCurrentAt(const plVec2& vWorldPosition) const
+{
+  // Each source and sink spreads its flow over a ring of water as deep as the level: Q / (2 pi r depth), away from a
+  // source and towards a sink.
+  const float fDepth = plMath::Max(m_fLevel, 0.1f);
+  plVec2 vCurrent = plVec2::MakeZero();
+  for (const plVec4& c : m_Currents)
+  {
+    const plVec2 d = vWorldPosition - plVec2(c.x, c.y);
+    const float fDistance = d.GetLength();
+    if (fDistance < 1e-3f)
+      continue;
+    const float fRadius = plMath::Max(fDistance, 0.5f);
+    vCurrent += d / fDistance * (c.z / (2.0f * plMath::Pi<float>() * fRadius * fDepth));
+  }
+  const float fSpeed = vCurrent.GetLength();
+  if (fSpeed > 2.0f)
+    vCurrent *= 2.0f / fSpeed;
+  return vCurrent * m_fCurrents;
+}
+
+void plGpuFluidFloodBasinComponent::UpdateFloating(float fDt)
+{
+  m_uiFloating = 0;
+  plWorld& world = *GetWorld();
+  if (m_pManager != nullptr && m_BasinId != 0)
+    m_pWaveField = m_pManager->GetBasinWaveField(m_BasinId);
+
+  const plPhysicsWorldModuleInterface* pPhysics = world.GetModuleReadOnly<plPhysicsWorldModuleInterface>();
+  if (fDt <= 0.0f || m_fBuoyancy <= 0.0f || pPhysics == nullptr || !world.GetWorldSimulationEnabled() || m_fLevel < 0.01f)
+  {
+    m_FloatStates.Clear();
+    return;
+  }
+
+  const plBoundingBox box = GetWorldBox();
+  const plVec3 vMin = box.m_vMin;
+  const float fWorldLevel = GetWorldLevel();
+  const float g = GravityOf(world);
+  constexpr float fRho = 1000.0f;
+
+  // The dynamic bodies in the water's part of the box (up to a little above the level: waves, bodies resting on it).
+  const plVec3 vQueryMax(box.m_vMax.x, box.m_vMax.y, plMath::Min(box.m_vMax.z, fWorldLevel + m_fMaxWaveHeight + 0.5f));
+  plPhysicsOverlapResultArray overlaps;
+  pPhysics->QueryShapesInBox(overlaps, vQueryMax - vMin, plTransform((vMin + vQueryMax) * 0.5f), plPhysicsQueryParameters(0, plPhysicsShapeType::Dynamic));
+  plHybridArray<plGameObjectHandle, 32> bodies;
+  for (const plPhysicsOverlapResult& result : overlaps.m_Results)
+  {
+    if (!result.m_hActorObject.IsInvalidated() && !bodies.Contains(result.m_hActorObject))
+      bodies.PushBack(result.m_hActorObject);
+  }
+
+  plHashTable<plUInt64, FloatState> states;
+  for (const plGameObjectHandle& hBody : bodies)
+  {
+    plGameObject* pBody = nullptr;
+    if (!world.TryGetObject(hBody, pBody))
+      continue;
+    const plBoundingBoxSphere localBounds = pBody->GetLocalBounds();
+    if (!localBounds.IsValid())
+      continue;
+
+    // Probes: the body's local box cut into 3 x 3 x 3 cells, each displacing water by the share of it below the
+    // surface there. Their different depths and speeds give the body its torque: it rights itself, rocks on the waves
+    // and stops spinning in the water.
+    const plBoundingBox local = localBounds.GetBox();
+    const plTransform transform = pBody->GetGlobalTransform();
+    const plVec3 vCell = local.GetHalfExtents() / 3.0f;
+    const plVec3 ax = transform.TransformDirection(plVec3(vCell.x, 0.0f, 0.0f));
+    const plVec3 ay = transform.TransformDirection(plVec3(0.0f, vCell.y, 0.0f));
+    const plVec3 az = transform.TransformDirection(plVec3(0.0f, 0.0f, vCell.z));
+    const float fHalfHeight = plMath::Max(plMath::Abs(ax.z) + plMath::Abs(ay.z) + plMath::Abs(az.z), 1e-3f);
+    const float fCellVolume = 8.0f * plMath::Abs(ax.Dot(ay.CrossRH(az)));
+    if (fCellVolume <= 1e-8f)
+      continue;
+    const float fCellFootprint = fCellVolume / (2.0f * fHalfHeight);
+    const float fCellCross = plMath::Pow(fCellVolume, 2.0f / 3.0f);
+
+    const plUInt64 uiKey = hBody.GetInternalID().m_Data;
+    const FloatState* pPrevious = m_FloatStates.GetValue(uiKey);
+    FloatState& state = states[uiKey];
+
+    float fSubmerged = 0.0f;
+    bool bAtSurface = false;
+    for (plUInt32 i = 0; i < 27; ++i)
+    {
+      const plVec3 vLocal = local.GetCenter() + plVec3(static_cast<float>(i % 3) - 1.0f, static_cast<float>((i / 3) % 3) - 1.0f, static_cast<float>(i / 9) - 1.0f).CompMul(vCell) * 2.0f;
+      const plVec3 p = transform.TransformPosition(vLocal);
+      state.m_vProbes[i] = p;
+
+      plGpuFluidBasinWaveField::Sample wave;
+      if (m_pWaveField != nullptr)
+        wave = m_pWaveField->SampleAt(plVec2(p.x - vMin.x, p.y - vMin.y));
+      const float fSurface = fWorldLevel + wave.m_fHeight;
+      const float fShare = plMath::Clamp((fSurface - (p.z - fHalfHeight)) / (2.0f * fHalfHeight), 0.0f, 1.0f);
+      if (fShare <= 0.0f)
+        continue;
+      fSubmerged += fShare;
+      bAtSurface = bAtSurface || fShare < 1.0f;
+
+      // Buoyancy, and the push of the wave's slope (the water's pressure is higher on the side the surface stands higher).
+      const float fWeight = fRho * g * fCellVolume * fShare;
+      plVec3 vForce(-wave.m_vSlope.x * fWeight, -wave.m_vSlope.y * fWeight, fWeight * m_fBuoyancy);
+
+      // Drag against the water's own motion: the currents, and the waves' rise and fall near the surface.
+      if (pPrevious != nullptr)
+      {
+        const plVec2 vCurrent = GetCurrentAt(plVec2(p.x, p.y));
+        const float fNearSurface = plMath::Exp(-plMath::Max(fSurface - p.z, 0.0f) / 0.5f);
+        const plVec3 vWater(vCurrent.x, vCurrent.y, wave.m_fRise * fNearSurface);
+        const plVec3 vRelative = (p - pPrevious->m_vProbes[i]) / fDt - vWater;
+        const float fSpeed = vRelative.GetLength();
+        plVec3 vDrag = vRelative * (-0.5f * fRho * m_fWaterDrag * fCellCross * fShare * fSpeed);
+        // Never more than stopping the cell's own water in this frame.
+        const float fMaxDrag = fRho * fCellVolume * fShare * fSpeed / fDt;
+        if (vDrag.GetLength() > fMaxDrag)
+          vDrag.SetLength(fMaxDrag).IgnoreResult();
+        vForce += vDrag;
+      }
+
+      // Jets landing on it push it down.
+      for (const plVec4& jet : m_Jets)
+      {
+        if ((plVec2(p.x, p.y) - plVec2(jet.x, jet.y)).GetLength() < jet.z && p.z + fHalfHeight > fSurface - 0.3f)
+          vForce.z -= jet.w * plMath::Min(1.0f, fCellFootprint / (plMath::Pi<float>() * jet.z * jet.z));
+      }
+
+      plMsgPhysicsAddImpulse impulse;
+      impulse.m_vGlobalPosition = p;
+      impulse.m_vImpulse = vForce * fDt;
+      pBody->SendMessage(impulse);
+    }
+
+    if (fSubmerged <= 0.0f)
+    {
+      states.Remove(uiKey);
+      continue;
+    }
+    ++m_uiFloating;
+
+    // Bodies moving through the surface make waves: a wake, or a splash where one drops in.
+    if (bAtSurface && pPrevious != nullptr)
+    {
+      const plVec3 vCenter = state.m_vProbes[13];
+      const plVec3 vVelocity = (vCenter - pPrevious->m_vProbes[13]) / fDt;
+      const float fSpeed = vVelocity.GetLength();
+      if (fSpeed > 0.3f)
+      {
+        const float fRadius = plMath::Max(plMath::Sqrt(fCellFootprint * 9.0f) * 0.6f, 2.0f * m_fColumnSize);
+        const float fDown = plMath::Max(-vVelocity.z, 0.0f);
+        AddWave(plVec3(vCenter.x, vCenter.y, fWorldLevel), fRadius, -plMath::Min(0.06f, 0.012f * fSpeed + 0.03f * fDown) * fDt * 60.0f);
+      }
+    }
+  }
+  m_FloatStates = std::move(states);
 }
 
 void plGpuFluidFloodBasinComponent::ResetWater()
@@ -218,13 +411,18 @@ void plGpuFluidFloodBasinComponent::ResetWater()
 
 plGpuFluidFloodBasinComponent* plGpuFluidFloodBasinComponent::FindBasinAt(plWorld& ref_world, const plVec3& vWorldPosition)
 {
-  plGpuFluidFloodBasinComponentManager* pManager = ref_world.GetComponentManager<plGpuFluidFloodBasinComponentManager>();
+  return const_cast<plGpuFluidFloodBasinComponent*>(FindBasinAt(static_cast<const plWorld&>(ref_world), vWorldPosition));
+}
+
+const plGpuFluidFloodBasinComponent* plGpuFluidFloodBasinComponent::FindBasinAt(const plWorld& world, const plVec3& vWorldPosition)
+{
+  const plGpuFluidFloodBasinComponentManager* pManager = world.GetComponentManager<plGpuFluidFloodBasinComponentManager>();
   if (pManager == nullptr)
     return nullptr;
   for (auto it = pManager->GetComponents(); it.IsValid(); ++it)
   {
     if (it->IsActiveAndInitialized() && it->GetWorldBox().Contains(vWorldPosition))
-      return it;
+      return &(*it);
   }
   return nullptr;
 }
@@ -311,6 +509,10 @@ void plGpuFluidFloodBasinComponent::UpdateFlows(float fDt)
   const float fWorldLevel = GetWorldLevel();
   const float g = GravityOf(world);
 
+  // The currents of this frame: what the openings reported since the last update, then the drains and sources below.
+  m_Currents = m_PendingCurrents;
+  m_PendingCurrents.Clear();
+
   // Sources in the box pour straight in; one inside a liquid volume pours particles, which drain into the basin.
   double fIn = 0.0;
   if (const plGpuFluidLiquidSourceComponentManager* pSources = world.GetComponentManager<plGpuFluidLiquidSourceComponentManager>())
@@ -319,7 +521,10 @@ void plGpuFluidFloodBasinComponent::UpdateFlows(float fDt)
     {
       const plVec3 vCenter = it->GetWorldCenter();
       if (it->IsActiveAndInitialized() && it->m_bFlowing && box.Contains(vCenter) && plGpuFluidLiquidModifiers::FindVolumeAt(world, vCenter) == nullptr)
+      {
         fIn += SourceFlow(*it);
+        m_Currents.PushBack(plVec4(vCenter.x, vCenter.y, SourceFlow(*it), 0.0f));
+      }
     }
   }
 
@@ -338,7 +543,9 @@ void plGpuFluidFloodBasinComponent::UpdateFlows(float fDt)
       if (fHead <= 0.0f)
         continue;
       const float fArea = (drain.m_vMax.x - drain.m_vMin.x) * (drain.m_vMax.y - drain.m_vMin.y);
-      fOut += m_fDrainCoefficient * fArea * plMath::Sqrt(2.0f * g * fHead);
+      const float fDrainFlow = m_fDrainCoefficient * fArea * plMath::Sqrt(2.0f * g * fHead);
+      fOut += fDrainFlow;
+      m_Currents.PushBack(plVec4(drain.GetCenter().x, drain.GetCenter().y, -fDrainFlow, 0.0f));
     }
   }
 
@@ -347,6 +554,7 @@ void plGpuFluidFloodBasinComponent::UpdateFlows(float fDt)
 
 void plGpuFluidFloodBasinComponent::GatherWaves(float fDt)
 {
+  m_Jets.Clear();
   if (fDt <= 0.0f)
     return;
 
@@ -382,14 +590,42 @@ void plGpuFluidFloodBasinComponent::GatherWaves(float fDt)
 
       const float fRadius = plMath::Max(2.0f * it->GetWorldRadius(), 3.0f * m_fColumnSize);
       const float fSpeed = (v + plVec3(0.0f, 0.0f, -g * t)).GetLength();
-      const float fHeight = -plMath::Min(0.06f, 0.05f * fSpeed * plMath::Sqrt(SourceFlow(*it)) * fDt * 60.0f);
-      for (plUInt32 k = 0; k < 3; ++k)
+      // What lands there pushes down on anything floating in it (its momentum per second, N), and spreads out as a
+      // current from there.
+      if (fDrop > 0.0f)
+        m_Jets.PushBack(plVec4(vHit.x, vHit.y, fRadius, 1000.0f * SourceFlow(*it) * fSpeed));
+      if (plGpuFluidLiquidModifiers::FindVolumeAt(world, p) != nullptr)
+        m_Currents.PushBack(plVec4(vHit.x, vHit.y, SourceFlow(*it), 0.0f));
+      // How hard the water arriving there hits: grows with its speed and with the square root of the flow.
+      const float fFrameScale = fDt * 60.0f;
+      const float fHit = fSpeed * plMath::Sqrt(SourceFlow(*it));
+      if (fDrop >= 0.0f)
       {
-        // Small, scattered pushes: the churn where the stream lands, rings of many sizes spreading from it.
-        const float a = Random() * 2.0f * plMath::Pi<float>();
-        const float r = plMath::Sqrt(Random()) * fRadius;
-        const float fBump = plMath::Max(fRadius * (0.25f + 0.35f * Random()), 2.0f * m_fColumnSize);
-        AddWave(vHit + plVec3(plMath::Cos(plAngle::MakeFromRadian(a)) * r, plMath::Sin(plAngle::MakeFromRadian(a)) * r, 0.0f), fBump, fHeight * (0.5f + Random()));
+        // A jet landing: the water under it is held down (a crater as deep as the jet is strong; a hold, so it stays
+        // put without pumping energy in), and the churn around it throws up scattered splashes, so rings keep running
+        // out from the landing.
+        AddWave(vHit, -fRadius, -plMath::Min(0.15f, 0.02f * fHit));
+        for (plUInt32 k = 0; k < 2; ++k)
+        {
+          const float a = Random() * 2.0f * plMath::Pi<float>();
+          const float r = fRadius * (0.9f + 0.6f * Random());
+          const float fBump = plMath::Max(fRadius * (0.3f + 0.3f * Random()), 4.0f * m_fColumnSize);
+          AddWave(vHit + plVec3(plMath::Cos(plAngle::MakeFromRadian(a)) * r, plMath::Sin(plAngle::MakeFromRadian(a)) * r, 0.0f), fBump, plMath::Min(0.02f, 0.004f * fHit) * (Random() * 1.5f - 0.5f) * fFrameScale);
+        }
+      }
+      else
+      {
+        // A source under the water (a drain backing up, a broken main in the floor): the water wells up over it in a
+        // mound that boils, less the deeper it lies.
+        const float fDepthFade = plMath::Exp(fDrop / 3.0f);
+        AddWave(vHit, -fRadius * 1.5f, plMath::Min(0.08f, 0.02f * fHit) * fDepthFade);
+        for (plUInt32 k = 0; k < 2; ++k)
+        {
+          const float a = Random() * 2.0f * plMath::Pi<float>();
+          const float r = plMath::Sqrt(Random()) * fRadius * 1.5f;
+          const float fBump = plMath::Max(fRadius * (0.3f + 0.3f * Random()), 4.0f * m_fColumnSize);
+          AddWave(vHit + plVec3(plMath::Cos(plAngle::MakeFromRadian(a)) * r, plMath::Sin(plAngle::MakeFromRadian(a)) * r, 0.0f), fBump, plMath::Min(0.015f, 0.003f * fHit) * (Random() * 2.0f - 1.0f) * fDepthFade * fFrameScale);
+        }
       }
     }
   }
@@ -465,6 +701,7 @@ void plGpuFluidFloodBasinComponent::Update()
   }
 
   GatherWaves(fDt);
+  UpdateFloating(fDt);
 
   const float g = GravityOf(*GetWorld());
   plGpuFluidBasinFrameInput input;
@@ -492,6 +729,8 @@ void plGpuFluidFloodBasinComponent::Update()
     plStats::SetStat(sStat, m_fLevel);
     sStat.SetFormat("GpuFluid/Basin/{}/Volume", GetOwner()->GetName());
     plStats::SetStat(sStat, m_fVolume);
+    sStat.SetFormat("GpuFluid/Basin/{}/Floating", GetOwner()->GetName());
+    plStats::SetStat(sStat, m_uiFloating);
   }
 
   // While editing: the level, and how much water stands at it.
@@ -522,15 +761,35 @@ void plGpuFluidFloodBasinComponent::OnMsgExtractRenderData(plMsgExtractRenderDat
     return;
 
   // The liquid surface pass draws it like a liquid volume's surface: no back faces, so the water's thickness runs to
-  // the floor (the opaque scene).
-  const plRenderData::Category category = plGpuFluidLiquidSurfaceRenderData::LiquidSurface;
+  // the floor (the opaque scene). With this view's camera in a basin's box and under its water, or less than half a
+  // metre above it (the near plane may cross the surface, the waves rise past the camera), the surface is drawn from
+  // both sides and the view is fogged pixel by pixel below the waterline.
+  const plBoundingBox box = GetWorldBox();
+  const float fWorldLevel = GetWorldLevel();
+  constexpr float fNearSurface = 0.5f;
+  bool bUnderside = false;
+  if (msg.m_pView != nullptr && msg.m_pView->GetCamera() != nullptr)
+  {
+    const plVec3 vCamera = msg.m_pView->GetCamera()->GetCenterPosition();
+    if (vCamera.z < fWorldLevel + fNearSurface)
+    {
+      const plGpuFluidFloodBasinComponent* pCameraBasin = FindBasinAt(*GetWorld(), vCamera);
+      bUnderside = pCameraBasin != nullptr && vCamera.z < pCameraBasin->GetWorldLevel() + fNearSurface;
+    }
+  }
+
+  const plRenderData::Category category = bUnderside ? plGpuFluidLiquidSurfaceRenderData::LiquidUnderside : plGpuFluidLiquidSurfaceRenderData::LiquidSurface;
   auto pSurface = msg.m_pRenderDataManager->CreateRenderDataForThisFrame<plGpuFluidLiquidSurfaceRenderData>(GetOwner());
   pSurface->m_vGlobalPosition = GetOwner()->GetGlobalPosition();
   pSurface->m_hVertices = publish.m_hVertices;
   pSurface->m_hQuads = publish.m_hQuads;
   pSurface->m_hDrawArgs = publish.m_hDrawArgs;
   pSurface->m_uiMaxQuads = publish.m_uiQuads;
-  pSurface->m_vDomainOrigin = GetWorldBox().m_vMin;
+  pSurface->m_vDomainOrigin = box.m_vMin;
+  pSurface->m_fLevel = fWorldLevel;
+  pSurface->m_WorldBox = box;
+  pSurface->m_fRipples = m_fRipples;
+  pSurface->m_fCaustics = m_fCaustics;
   pSurface->m_vAbsorption = m_vAbsorption;
   pSurface->m_vScatterColor = plVec3(m_ScatterColor.r, m_ScatterColor.g, m_ScatterColor.b);
   pSurface->m_fRoughness = m_fSurfaceRoughness;
@@ -608,16 +867,24 @@ void plGpuFluidFloodOpeningComponent::Update()
   plGpuFluidFloodBasinComponent* pLow = bAHigher ? pBasins[1] : pBasins[0];
   const float zHigh = plMath::Max(zA, zB), zLow = plMath::Min(zA, zB);
 
-  // Over the sill as over a weir; the opening's top caps both heads (above it the wall holds the water).
+  // Water at height z in the opening (from the sill to its top; above it the wall holds the water) flows at
+  // sqrt(2 g (zHigh - z)) above the lower water and at sqrt(2 g (zHigh - zLow)) below it, where the lower water presses
+  // back: over the sill as over a weir while the lower side is shallow, through a drowned doorway once both stand above
+  // its top.
   const float fSill = opening.m_vMin.z;
-  const float fTop = opening.m_vMax.z - fSill;
-  const float fHigh = plMath::Clamp(zHigh - fSill, 0.0f, fTop);
-  const float fLow = plMath::Clamp(zLow - fSill, 0.0f, fTop);
-  if (fHigh <= fLow)
+  const float fTop = opening.m_vMax.z;
+  if (zHigh <= fSill || zHigh <= zLow)
     return;
   const float fWidth = plMath::Max(opening.m_vMax.x - opening.m_vMin.x, opening.m_vMax.y - opening.m_vMin.y);
   const float g = GravityOf(world);
-  const float fFlow = pHigh->m_fDrainCoefficient * fWidth * (2.0f / 3.0f) * plMath::Sqrt(2.0f * g) * (plMath::Pow(fHigh, 1.5f) - plMath::Pow(fLow, 1.5f));
+  const float fSqrt2g = plMath::Sqrt(2.0f * g);
+  const float fDrownedTop = plMath::Clamp(zLow, fSill, fTop);
+  const float fDrowned = (fDrownedTop - fSill) * fSqrt2g * plMath::Sqrt(zHigh - zLow);
+  const float fFreeBottom = fDrownedTop, fFreeTop = plMath::Min(zHigh, fTop);
+  const float fFree = fFreeTop > fFreeBottom ? (2.0f / 3.0f) * fSqrt2g * (plMath::Pow(zHigh - fFreeBottom, 1.5f) - plMath::Pow(zHigh - fFreeTop, 1.5f)) : 0.0f;
+  const float fFlow = pHigh->m_fDrainCoefficient * fWidth * (fDrowned + fFree);
+  if (fFlow <= 0.0f)
+    return;
 
   // Never past level: at most half of what would make both stand at the same height this frame.
   const float fAreaHigh = plMath::Max(pHigh->GetFreeArea(), 0.01f), fAreaLow = plMath::Max(pLow->GetFreeArea(), 0.01f);
@@ -625,6 +892,8 @@ void plGpuFluidFloodOpeningComponent::Update()
   const double fMove = plMath::Min(plMath::Min(static_cast<double>(fFlow * fDt), 0.5 * fToLevel), pHigh->GetVolume());
   pHigh->AddVolume(-fMove);
   pLow->AddVolume(fMove);
+  pHigh->AddCurrent(opening.GetCenter(), -static_cast<float>(fMove / fDt));
+  pLow->AddCurrent(opening.GetCenter(), static_cast<float>(fMove / fDt));
   m_fLastFlow = static_cast<float>(fMove / fDt) * (bAHigher ? 1.0f : -1.0f);
 
   // The stream through the opening stirs the lower basin's water.
