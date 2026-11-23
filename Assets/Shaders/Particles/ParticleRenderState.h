@@ -34,6 +34,53 @@ CullMode = CullMode_None
       DestBlendAlpha0 = Blend_InvSrcAlpha
 #endif
 
+// Order-independent transparency (ParticleOITBegin.h): the same targets and blending as Materials/MaterialState.h.
+#if defined(OIT_PASS) && OIT_PASS != OIT_PASS_NONE && (!defined(RENDER_PASS) || RENDER_PASS == RENDER_PASS_FORWARD) && PARTICLE_RENDER_MODE != PARTICLE_RENDER_MODE_NONE
+  #if OIT_PASS == OIT_PASS_MOMENTS || OIT_PASS == OIT_PASS_ACCUMULATE || OIT_PASS == OIT_PASS_VOXEL_ACCUMULATE
+      DepthWrite = false
+      BlendingEnabled0 = true
+      BlendOp0 = BlendOp_Add
+      SourceBlend0 = Blend_One
+      DestBlend0 = Blend_One
+      BlendOpAlpha0 = BlendOp_Add
+      SourceBlendAlpha0 = Blend_One
+      DestBlendAlpha0 = Blend_One
+  #elif OIT_PASS == OIT_PASS_WEIGHTED
+      DepthWrite = false
+      IndependentBlend = true
+      BlendingEnabled0 = true
+      BlendOp0 = BlendOp_Add
+      SourceBlend0 = Blend_One
+      DestBlend0 = Blend_One
+      BlendOpAlpha0 = BlendOp_Add
+      SourceBlendAlpha0 = Blend_One
+      DestBlendAlpha0 = Blend_One
+      BlendingEnabled1 = true
+      BlendOp1 = BlendOp_Add
+      SourceBlend1 = Blend_One
+      DestBlend1 = Blend_One
+      BlendOpAlpha1 = BlendOp_Add
+      SourceBlendAlpha1 = Blend_One
+      DestBlendAlpha1 = Blend_One
+      BlendingEnabled2 = true
+      BlendOp2 = BlendOp_Add
+      SourceBlend2 = Blend_Zero
+      DestBlend2 = Blend_InvSrcColor
+      BlendOpAlpha2 = BlendOp_Add
+      SourceBlendAlpha2 = Blend_Zero
+      DestBlendAlpha2 = Blend_InvSrcAlpha
+  #elif OIT_PASS == OIT_PASS_PEEL
+      BlendingEnabled0 = false
+      DepthWrite = true
+      DepthTestFunc = CompareFunc_Less
+  #elif OIT_PASS == OIT_PASS_VOXELS
+      // Grid resolution, no depth target: the splat writes the grid through atomics only.
+      DepthTest = false
+      DepthWrite = false
+      BlendingEnabled0 = false
+  #endif
+#endif
+
 #if defined(RENDER_PASS) && RENDER_PASS == RENDER_PASS_GEOMETRY_ID
       BlendingEnabled0 = false
       DepthWrite = true

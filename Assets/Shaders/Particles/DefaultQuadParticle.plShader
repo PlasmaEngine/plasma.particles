@@ -4,6 +4,8 @@ ALL
 [PERMUTATIONS]
 
 RENDER_PASS
+OIT_PASS
+MSAA
 PARTICLE_RENDER_MODE
 PARTICLE_QUAD_MODE
 PARTICLE_LIGHTING_MODE
@@ -289,15 +291,16 @@ float3 ShadeParticleSurface(float3 baseColor, float3 worldNormal)
     const float indirectOcclusion = matData.occlusion * SampleSSAO(G.Input.Position.xyw);
 
     const float3 giDiffuse = SampleGIForwardDiffuse(G.Input.Position.xyw, matData.worldPosition);
-    const float3 diffuseFresnel = F_SchlickRoughness(matData.specularColor, NdotV, matData.roughness);
-    litColor += giDiffuse * matData.diffuseColor * MaterialAmbientDiffuseScale(matData, viewVector) * (1.0 - diffuseFresnel) * GIDiffuseStrength * indirectOcclusion;
+    const float3 environmentSpecular = MaterialEnvironmentBRDF(matData, NdotV);
+    const float3 diffuseEnergy = saturate(1.0 - environmentSpecular);
+    litColor += giDiffuse * matData.diffuseColor * MaterialAmbientDiffuseScale(matData, viewVector) * diffuseEnergy * GIDiffuseStrength * indirectOcclusion;
 
     // the resolved GI reflection replaces the probe's wherever it has a result
     const float4 giSpecular = SampleGIForwardSpecularResult(G.Input.Position.xyw, matData.worldPosition);
     if (giSpecular.a > 0.0)
     {
-      const float3 probeSpecular = MaterialProbeSpecular(matData, viewVector, clusterData, G.Input.Position.xyw, IndirectSpecularClamp());
-      litColor += (giSpecular.rgb * GISpecularStrength * MaterialEnvironmentBRDF(matData, NdotV) - probeSpecular) * indirectOcclusion;
+      const float3 probeSpecular = MaterialProbeSpecularFromLighting(matData, viewVector, clusterData, G.Input.Position.xyw);
+      litColor += (giSpecular.rgb * GISpecularStrength * environmentSpecular - probeSpecular) * ComputeSpecularOcclusion(NdotV, indirectOcclusion, matData.roughness);
     }
   }
 #    endif

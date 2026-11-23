@@ -1,3 +1,4 @@
+#include <Shaders/Particles/ParticleOITBegin.h>
 #include <Shaders/Common/StandardMacros.h>
 #include <Shaders/Particles/ParticleCommonPS.h>
 
@@ -55,6 +56,8 @@ static PS_GLOBALS G;
 #    include <Shaders/Common/GBufferEncoding.h>
 #  endif
 
+// ParticleOITEnd.h reads the forward colour out of this struct (GPU particle shaders return a float4 instead).
+#  define PARTICLE_HAS_PS_OUT_STRUCT
 struct PARTICLE_PS_OUT
 {
 #  if defined(PARTICLE_PREPASS_OUTPUT)
@@ -239,3 +242,5 @@ float4 ShadeParticle(PS_IN Input, float opacity, float proximityFade)
 }
 
 #endif
+
+#include <Shaders/Particles/ParticleOITEnd.h>
