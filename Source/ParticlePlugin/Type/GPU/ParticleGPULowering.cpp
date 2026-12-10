@@ -53,7 +53,7 @@ namespace
 
     plStringBuilder sResourceId;
     sResourceId.SetFormat("ParticleGradientLUT_{0}_{1}_{2}", plArgU(pGradient->GetResourceIDHash(), 16, false, 16), pGradient->GetCurrentResourceChangeCounter(),
-      plArgU(plHashingUtils::xxHash32(&tintColor, sizeof(tintColor)), 8, false, 16));
+      plArgU(plHashingUtils::StableHash32(&tintColor, sizeof(tintColor)), 8, false, 16));
 
     plTexture2DResourceHandle hLUT = plResourceManager::GetExistingResource<plTexture2DResource>(sResourceId);
     if (hLUT.IsValid())
