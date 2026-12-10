@@ -175,7 +175,7 @@ private:
     plSimdVec4f m_vMinPos;
     plSimdVec4f m_vMaxPos;
     plSimdVec4f m_vInvCellSize;
-    plSmallArray<plSimdVec4f, 16, plAlignedAllocatorWrapper> m_Samples;
+    plSmallArray<plSimdVec4f, 16> m_Samples;
   };
 
   plVec4I32 m_vNumWindSamples; // not unsigned so it can be loaded directly to a SIMD register, w contains total num samples

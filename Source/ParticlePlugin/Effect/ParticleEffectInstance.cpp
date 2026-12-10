@@ -625,7 +625,7 @@ void plParticleEffectInstance::RequestWindSamples()
   {
     if (grid == nullptr)
     {
-      grid = PL_NEW(plFoundation::GetAlignedAllocator(), WindSampleGrid);
+      grid = PL_NEW(plFoundation::GetDefaultAllocator(), WindSampleGrid);
       grid->m_vMinPos.Set(1000.0f);
       grid->m_vMaxPos.Set(-1000.0f);
       grid->m_vInvCellSize.SetZero();
