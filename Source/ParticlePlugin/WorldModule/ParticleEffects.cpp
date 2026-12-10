@@ -208,7 +208,8 @@ void plParticleWorldModule::UpdateEffects(const plWorldModule::UpdateContext& co
     }
   }
 
-  m_EffectUpdateTaskGroup = plTaskSystem::CreateTaskGroup(plTaskPriority::LateThisFrame);
+  // the extra count keeps the handle open while effects are added; released after the loop
+  m_EffectUpdateJob = Plasma::JobHandle::CreateManual(1, Plasma::JobLane::Worker);
 
   // world particle budget: when last frame's total exceeds the cvar, Cosmetic effects
   // scale their spawn counts down proportionally; Gameplay effects are never throttled
@@ -289,13 +290,15 @@ void plParticleWorldModule::UpdateEffects(const plWorldModule::UpdateContext& co
 
     effect.ProcessEventQueues();
 
-    const plSharedPtr<plTask>& pTask = effect.GetUpdateTask();
-    static_cast<plParticleEffectUpdateTask*>(pTask.Borrow())->m_UpdateDiff = tDiff;
-
-    plTaskSystem::AddTaskToGroup(m_EffectUpdateTaskGroup, pTask);
+    plParticleEffectInstance* pEffect = &effect;
+    m_EffectUpdateJob.GetCounter()->Add(1);
+    Plasma::JobSystem::DispatchOnHandle(
+      m_EffectUpdateJob, [pEffect, tDiff]()
+      { pEffect->ExecuteUpdateJob(tDiff); },
+      Plasma::JobLane::Worker, Plasma::JobFlags::None, "Particle Effect Update");
   }
 
-  plTaskSystem::StartTaskGroup(m_EffectUpdateTaskGroup);
+  m_EffectUpdateJob.Decrement(1);
 }
 
 void plParticleWorldModule::DestroyFinishedEffects()

@@ -5,7 +5,7 @@
 #include <Core/ResourceManager/ResourceManager.h>
 #include <Core/World/World.h>
 #include <Foundation/Threading/Lock.h>
-#include <Foundation/Threading/TaskSystem.h>
+#include <Foundation/Threading/JobSystem.h>
 #include <ParticlePlugin/Components/ParticleComponent.h>
 #include <ParticlePlugin/Components/ParticleFinisherComponent.h>
 #include <ParticlePlugin/Components/ParticleForceFieldComponent.h>
@@ -112,7 +112,7 @@ void plParticleWorldModule::Deinitialize()
 void plParticleWorldModule::EnsureUpdatesFinished(const plWorldModule::UpdateContext& context)
 {
   // do NOT lock here, otherwise tasks cannot enter the lock
-  plTaskSystem::WaitForGroup(m_EffectUpdateTaskGroup);
+  m_EffectUpdateJob.Wait();
 
   {
     PL_LOCK(m_Mutex);
@@ -140,7 +140,7 @@ void plParticleWorldModule::EnsureUpdatesFinished(const plWorldModule::UpdateCon
 
 void plParticleWorldModule::ExtractEffectRenderData(const plParticleEffectInstance* pEffect, plMsgExtractRenderData& ref_msg, const plTransform& systemTransform) const
 {
-  PL_ASSERT_DEBUG(plTaskSystem::IsTaskGroupFinished(m_EffectUpdateTaskGroup), "Particle Effect Update Task is not finished!");
+  PL_ASSERT_DEBUG(m_EffectUpdateJob.IsFinished(), "Particle Effect Update Task is not finished!");
 
   PL_LOCK(m_Mutex);
 
@@ -273,7 +273,7 @@ void plParticleWorldModule::CreateFinisherComponent(plParticleEffectInstance* pE
 void plParticleWorldModule::WorldClear()
 {
   // make sure no particle update task is still in the pipeline
-  plTaskSystem::WaitForGroup(m_EffectUpdateTaskGroup);
+  m_EffectUpdateJob.Wait();
 
   PL_LOCK(m_Mutex);
 
