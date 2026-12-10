@@ -3,7 +3,6 @@
 #include <Core/World/Declarations.h>
 #include <Foundation/Math/Transform.h>
 #include <Foundation/SimdMath/SimdVec4i.h>
-#include <Foundation/Threading/TaskSystem.h>
 #include <Foundation/Types/SharedPtr.h>
 #include <Foundation/Types/TagSet.h>
 
@@ -12,23 +11,9 @@
 
 class plParticleEffectInstance;
 
-class plParticleEffectUpdateTask final : public plTask
-{
-public:
-  plParticleEffectUpdateTask(plParticleEffectInstance* pEffect);
-
-  plTime m_UpdateDiff;
-
-private:
-  virtual void Execute() override;
-
-  plParticleEffectInstance* m_pEffect;
-};
-
 class PL_PARTICLEPLUGIN_DLL plParticleEffectInstance
 {
   friend class plParticleWorldModule;
-  friend class plParticleEffectUpdateTask;
 
 public:
   plParticleEffectInstance();
@@ -199,10 +184,10 @@ private: // friend plParticleWorldModule
   /// \brief Whether this instance is in a state where its update task should be run
   bool ShouldBeUpdated() const;
 
-  /// \brief Returns the task that is used to update the effect
-  const plSharedPtr<plTask>& GetUpdateTask() { return m_pTask; }
+  /// \brief Runs one simulation step on a job worker; destroys the effect when it has finished.
+  void ExecuteUpdateJob(plTime updateDiff);
 
-private: // friend plParticleEffectUpdateTask
+private:
   friend class plParticleEffectController;
   /// \brief If the effect wants to skip all the initial behavior, this simulates it multiple times before it is shown the first time.
   void PreSimulate();
@@ -334,8 +319,6 @@ private:
   plWorld* m_pWorld = nullptr;
   plHybridArray<plParticleSystemInstance*, 8> m_ParticleSystems;
   plHybridArray<plParticleEventReaction*, 4> m_EventReactions;
-
-  plSharedPtr<plTask> m_pTask;
 
   plDynamicArray<plParticleEvent> m_EventQueue; ///< at most s_uiMaxEventsPerFrame
   plDynamicArray<plParticleEvent> m_LastEvents;

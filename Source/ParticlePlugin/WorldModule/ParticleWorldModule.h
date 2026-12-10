@@ -3,6 +3,7 @@
 #include <Core/ResourceManager/ResourceHandle.h>
 #include <Core/World/WorldModule.h>
 #include <Foundation/Containers/IdTable.h>
+#include <Foundation/Threading/JobSystem.h>
 #include <ParticlePlugin/Effect/ParticleEffectInstance.h>
 #include <ParticlePlugin/Events/ParticleEvent.h>
 #include <ParticlePlugin/ParticlePluginDLL.h>
@@ -10,7 +11,6 @@
 using plParticleEffectResourceHandle = plTypedResourceHandle<class plParticleEffectResource>;
 class plParticleEffectInstance;
 struct plResourceEvent;
-class plTaskGroupID;
 class plParticleStream;
 class plParticleStreamFactory;
 class plParticleForceFieldComponent;
@@ -122,7 +122,7 @@ private:
   plIdTable<plParticleEffectId, plParticleEffectInstance*> m_ActiveEffects;
   plDeque<plParticleSystemInstance> m_ParticleSystems;
   plDynamicArray<plParticleSystemInstance*> m_ParticleSystemFreeList;
-  plTaskGroupID m_EffectUpdateTaskGroup;
+  Plasma::JobHandle m_EffectUpdateJob;
   plMap<plString, plParticleStreamFactory*> m_StreamFactories;
   plHashTable<const plRTTI*, plWorldModule*> m_WorldModuleCache;
   plDynamicArray<const plParticleForceFieldComponent*> m_ForceFields;

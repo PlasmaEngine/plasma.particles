@@ -25,9 +25,6 @@ plCVarBool cvar_ParticlesDebugWindSamples("Particles.DebugWindSamples", false, p
 
 plParticleEffectInstance::plParticleEffectInstance()
 {
-  m_pTask = PL_DEFAULT_NEW(plParticleEffectUpdateTask, this);
-  m_pTask->ConfigureTask("Particle Effect Update", plTaskNesting::Maybe);
-
   m_pOwnerModule = nullptr;
 
   Destruct();
@@ -956,27 +953,18 @@ void plParticleEffectInstance::ProcessEventQueues()
   m_LastEvents.Swap(m_EventQueue);
 }
 
-plParticleEffectUpdateTask::plParticleEffectUpdateTask(plParticleEffectInstance* pEffect)
+void plParticleEffectInstance::ExecuteUpdateJob(plTime updateDiff)
 {
-  m_pEffect = pEffect;
-  m_UpdateDiff = plTime::MakeZero();
-}
-
-void plParticleEffectUpdateTask::Execute()
-{
-  if (HasBeenCanceled())
-    return;
-
-  if (m_UpdateDiff.GetSeconds() != 0.0)
+  if (updateDiff.GetSeconds() != 0.0)
   {
-    m_pEffect->PreSimulate();
+    PreSimulate();
 
-    if (!m_pEffect->Update(m_UpdateDiff))
+    if (!Update(updateDiff))
     {
-      const plParticleEffectHandle hEffect = m_pEffect->GetHandle();
+      const plParticleEffectHandle hEffect = GetHandle();
       PL_ASSERT_DEBUG(!hEffect.IsInvalidated(), "Invalid particle effect handle");
 
-      m_pEffect->GetOwnerWorldModule()->DestroyEffectInstance(hEffect, true, nullptr);
+      GetOwnerWorldModule()->DestroyEffectInstance(hEffect, true, nullptr);
     }
   }
 }
