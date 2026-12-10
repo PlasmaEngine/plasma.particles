@@ -109,6 +109,6 @@ protected:
   // plDynamicArray<plTrailParticlePointsData8> m_TrailPoints8;
   // plDynamicArray<plTrailParticlePointsData16> m_TrailPoints16;
   // plDynamicArray<plTrailParticlePointsData32> m_TrailPoints32;
-  plDynamicArray<plTrailParticlePointsData64, plAlignedAllocatorWrapper> m_TrailPoints64;
+  plDynamicArray<plTrailParticlePointsData64> m_TrailPoints64;
   plDynamicArray<plUInt16> m_FreeTrailData;
 };
