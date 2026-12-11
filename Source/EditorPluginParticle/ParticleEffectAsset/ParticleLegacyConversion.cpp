@@ -193,8 +193,7 @@ namespace
     {
       m_OldWires.Clear();
 
-      plHybridArray<const plAbstractProperty*, 16> properties;
-      m_pBlock->GetTypeAccessor().GetType()->GetAllProperties(properties);
+      const auto properties = m_pBlock->GetTypeAccessor().GetType()->GetAllProperties();
 
       for (const plAbstractProperty* pProp : properties)
       {
@@ -215,8 +214,7 @@ namespace
     {
       plHybridArray<plUuid, 8> connections;
 
-      plHybridArray<const plAbstractProperty*, 16> properties;
-      m_pBlock->GetTypeAccessor().GetType()->GetAllProperties(properties);
+      const auto properties = m_pBlock->GetTypeAccessor().GetType()->GetAllProperties();
 
       for (const plAbstractProperty* pProp : properties)
       {

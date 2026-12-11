@@ -169,13 +169,13 @@ void plEditorUiParticleTimeline::Draw()
   // the playhead in the accent colour
   m_Writer.Line(plVec2(fHead, fRailY - 6.0f), plVec2(fHead, fRailY + 10.0f), Accent(), 2.0f);
   const plVec2 arrow[] = {plVec2(fHead - 5.0f, fRailY - 9.0f), plVec2(fHead + 5.0f, fRailY - 9.0f), plVec2(fHead, fRailY - 3.0f)};
-  m_Writer.Triangles(arrow, Accent());
+  m_Writer.Triangles(plUiPoints(arrow), Accent());
 
   // the time, the frame number in the code face
   s.SetFormat("{} s \xC2\xB7 frame {}", plArgF(fTime, 2), static_cast<plInt64>(plMath::Round(fTime / s_fFrame))); // ·
   m_Writer.Text(plRectFloat(m_vBuiltSize.x - s_fPadding - s_fTimeWidth, 0, s_fTimeWidth, m_vBuiltSize.y), s, Muted(), FontSize - 1, plUiTextHAlign::Right, plUiTextVAlign::Center, true);
 
-  m_Writer.Publish(GetSurface()->GetBlackboard(), s_sTimelineDraw);
+  plUiPublishDrawList(GetSurface()->GetBlackboard(), s_sTimelineDraw, m_Writer);
 }
 
 void plEditorUiParticleTimeline::OnPointer(const plEditorUiPointerEvent& e)

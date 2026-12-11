@@ -172,8 +172,7 @@ void plParticleEffectNodeManager::InternalCreatePins(const plDocumentObject* pOb
         if (pBlock == nullptr)
           continue;
 
-        plHybridArray<const plAbstractProperty*, 32> properties;
-        pBlock->GetTypeAccessor().GetType()->GetAllProperties(properties);
+        const auto properties = pBlock->GetTypeAccessor().GetType()->GetAllProperties();
 
         for (const plAbstractProperty* pProp : properties)
         {

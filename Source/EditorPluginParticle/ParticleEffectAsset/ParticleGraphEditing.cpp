@@ -193,8 +193,7 @@ void plParticleGraphEditing::GetBlockProperties(const plDocumentObject* pBlock, 
   plMap<plString, plPropertyUiState> uiStates;
   plPropertyMetaState::GetSingleton()->GetTypePropertiesState(pBlock, uiStates);
 
-  plHybridArray<const plAbstractProperty*, 32> properties;
-  pBlock->GetTypeAccessor().GetType()->GetAllProperties(properties);
+  const auto properties = pBlock->GetTypeAccessor().GetType()->GetAllProperties();
 
   for (const plAbstractProperty* pProp : properties)
   {
@@ -220,8 +219,7 @@ void plParticleGraphEditing::GetOperatorProperties(const plDocumentObject* pNode
   plMap<plString, plPropertyUiState> uiStates;
   plPropertyMetaState::GetSingleton()->GetTypePropertiesState(pNode, uiStates);
 
-  plHybridArray<const plAbstractProperty*, 16> properties;
-  pNode->GetTypeAccessor().GetType()->GetAllProperties(properties);
+  const auto properties = pNode->GetTypeAccessor().GetType()->GetAllProperties();
 
   for (const plAbstractProperty* pProp : properties)
   {
@@ -559,8 +557,7 @@ plString plParticleGraphEditing::GetBlockSummary(const plDocumentObject* pBlock)
 
   plStringBuilder sTitle = pTitle->GetTitle();
 
-  plHybridArray<const plAbstractProperty*, 32> properties;
-  pType->GetAllProperties(properties);
+  const auto properties = pType->GetAllProperties();
 
   plStringBuilder sValue, sToken;
   for (const plAbstractProperty* pProp : properties)
@@ -827,8 +824,7 @@ plString plParticleGraphEditing::GetOperatorTitle(const plDocumentObject* pNode)
   {
     plStringBuilder sTitle = pTitle->GetTitle();
 
-    plHybridArray<const plAbstractProperty*, 16> properties;
-    pType->GetAllProperties(properties);
+    const auto properties = pType->GetAllProperties();
 
     for (const plAbstractProperty* pProp : properties)
     {

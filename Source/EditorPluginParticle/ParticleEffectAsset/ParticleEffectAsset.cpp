@@ -456,8 +456,7 @@ static void MirrorMemberProperties(const plDocumentObject* pDocObj, plReflectedC
 {
   const plRTTI* pType = pDocObj->GetTypeAccessor().GetType();
 
-  plHybridArray<const plAbstractProperty*, 32> properties;
-  pType->GetAllProperties(properties);
+  const auto properties = pType->GetAllProperties();
 
   for (auto pProp : properties)
   {
@@ -748,8 +747,7 @@ static FactoryBase* AllocateBlockFactory(const plDocumentObject* pBlock, const p
 
   if (pFolded != nullptr && !pFolded->IsEmpty())
   {
-    plHybridArray<const plAbstractProperty*, 32> properties;
-    pRtti->GetAllProperties(properties);
+    const auto properties = pRtti->GetAllProperties();
 
     for (const plAbstractProperty* pProp : properties)
     {
@@ -840,8 +838,7 @@ void plParticleEffectAssetDocument::BuildDescriptorFromGraph(plParticleEffectDes
     out_desc.m_ColorParameters.Clear();
 
     const plRTTI* pEffectNodeType = plGetStaticRTTI<plParticleEffectNode>();
-    plHybridArray<const plAbstractProperty*, 32> allProps;
-    pEffectNodeType->GetAllProperties(allProps);
+    const auto allProps = pEffectNodeType->GetAllProperties();
 
     for (auto pProp : allProps)
     {
