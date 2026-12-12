@@ -9,9 +9,9 @@
 struct plMsgExtractRenderData;
 struct plMsgInterruptPlaying;
 
-class PL_PARTICLEPLUGIN_DLL plParticleFinisherComponentManager final : public plComponentManager<class plParticleFinisherComponent, plBlockStorageType::Compact>
+class PL_PARTICLEPLUGIN_DLL plParticleFinisherComponentManager final : public plComponentManager<class plParticleFinisherComponent>
 {
-  using SUPER = plComponentManager<class plParticleFinisherComponent, plBlockStorageType::Compact>;
+  using SUPER = plComponentManager<class plParticleFinisherComponent>;
 
 public:
   plParticleFinisherComponentManager(plWorld* pWorld);

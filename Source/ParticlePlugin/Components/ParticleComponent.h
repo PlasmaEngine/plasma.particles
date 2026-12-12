@@ -19,9 +19,9 @@ struct plMsgInterruptPlaying;
 
 using plParticleEffectResourceHandle = plTypedResourceHandle<class plParticleEffectResource>;
 
-class PL_PARTICLEPLUGIN_DLL plParticleComponentManager final : public plComponentManager<class plParticleComponent, plBlockStorageType::Compact>
+class PL_PARTICLEPLUGIN_DLL plParticleComponentManager final : public plComponentManager<class plParticleComponent>
 {
-  using SUPER = plComponentManager<class plParticleComponent, plBlockStorageType::Compact>;
+  using SUPER = plComponentManager<class plParticleComponent>;
 
 public:
   plParticleComponentManager(plWorld* pWorld);

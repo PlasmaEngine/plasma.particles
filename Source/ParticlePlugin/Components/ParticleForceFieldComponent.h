@@ -37,7 +37,7 @@ struct PL_PARTICLEPLUGIN_DLL plParticleForceFieldShape
 
 PL_DECLARE_REFLECTABLE_TYPE(PL_PARTICLEPLUGIN_DLL, plParticleForceFieldShape);
 
-using plParticleForceFieldComponentManager = plComponentManager<class plParticleForceFieldComponent, plBlockStorageType::Compact>;
+using plParticleForceFieldComponentManager = plComponentManager<class plParticleForceFieldComponent>;
 
 /// A scene-placed force volume that pushes, pulls or swirls particles inside it.
 ///
