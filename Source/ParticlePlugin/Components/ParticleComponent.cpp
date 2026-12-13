@@ -93,6 +93,7 @@ PL_BEGIN_COMPONENT_TYPE(plParticleComponent, 6, plComponentMode::Static)
     PL_MESSAGE_HANDLER(plMsgInterruptPlaying, OnMsgInterruptPlaying),
     PL_MESSAGE_HANDLER(plMsgExtractRenderData, OnMsgExtractRenderData),
     PL_MESSAGE_HANDLER(plMsgDeleteGameObject, OnMsgDeleteGameObject),
+    PL_MESSAGE_HANDLER(plMsgUpdateLocalBounds, OnMsgUpdateLocalBounds),
   }
   PL_END_MESSAGEHANDLERS;
   PL_BEGIN_FUNCTIONS
@@ -395,6 +396,22 @@ plResult plParticleComponent::GetLocalBounds(plBoundingBoxSphere& ref_bounds, bo
   }
 
   return PL_FAILURE;
+}
+
+void plParticleComponent::OnMsgUpdateLocalBounds(plMsgUpdateLocalBounds& msg)
+{
+  // The effect animates every frame, so its bounds go in the dynamic render category even on a static owner. As static
+  // content, the bounds update of every simulated frame would discard the cached static shadow pages under the effect.
+  // An effect that is not alive (finished, waiting to restart) keeps an empty box at the owner, so the owner's spatial
+  // data stays dynamic instead of being deleted and recreated each time the effect stops and starts.
+  plBoundingBoxSphere bounds = plBoundingBoxSphere::MakeInvalid();
+  bool bAlwaysVisible = false;
+  if (GetLocalBounds(bounds, bAlwaysVisible, msg).Failed() || !bounds.IsValid())
+  {
+    bounds = plBoundingBoxSphere::MakeFromCenterExtents(plVec3::MakeZero(), plVec3::MakeZero(), 0.0f);
+  }
+
+  msg.AddBounds(bounds, plDefaultSpatialDataCategories::RenderDynamic);
 }
 
 
