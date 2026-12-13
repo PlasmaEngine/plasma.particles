@@ -141,6 +141,7 @@ protected:
 
   void OnMsgExtractRenderData(plMsgExtractRenderData& msg) const;
   void OnMsgDeleteGameObject(plMsgDeleteGameObject& msg);
+  void OnMsgUpdateLocalBounds(plMsgUpdateLocalBounds& msg);
 
   plParticleEffectResourceHandle m_hEffectResource;
 
