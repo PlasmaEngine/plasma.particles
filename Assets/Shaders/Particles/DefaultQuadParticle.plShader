@@ -10,7 +10,6 @@ PARTICLE_RENDER_MODE
 PARTICLE_QUAD_MODE
 PARTICLE_LIGHTING_MODE
 SHADING_QUALITY
-SHADOW_QUALITY
 CAMERA_MODE
 VELOCITY_OUTPUT
 
@@ -273,8 +272,8 @@ float3 ShadeParticleSurface(float3 baseColor, float3 worldNormal)
 
 #    if defined(PARTICLE_SURFACE_SCREEN_GI)
   // with RTGI sky occlusion the screen GI below already carries the (occluded) sky
-  const bool bApplySkyAmbient = GISkyAmbientDisabled == 0 || GIForwardEnabled == 0;
-  AccumulatedLight light = CalculateLightingReSTIRSky(matData, clusterData, G.Input.Position.xyw, true, bApplySkyAmbient, RDI_MODE_OFF);
+  const float fSkyAmbientScale = GIForwardEnabled == 0 ? 1.0f : GISkyAmbientScale;
+  AccumulatedLight light = CalculateLightingReSTIRSky(matData, clusterData, G.Input.Position.xyw, true, fSkyAmbientScale, RDI_MODE_OFF);
 #    elif defined(PARTICLE_OPAQUE_OUTPUT)
   AccumulatedLight light = CalculateLighting(matData, clusterData, G.Input.Position.xyw, true);
 #    else
