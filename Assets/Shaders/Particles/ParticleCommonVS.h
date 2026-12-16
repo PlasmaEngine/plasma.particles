@@ -7,6 +7,22 @@
 #include <Shaders/Particles/ParticleSystemConstants.h>
 #include <Shaders/Particles/ParticleLookConstants.h>
 #if SHADING_QUALITY == SHADING_QUALITY_NORMAL
+// In the forward passes particles take their sky ambient from the GI volume (Lighting.h, LightingSkyAmbient). Masked and
+// opaque particles with surface lighting receive the screen GI in the forward pass (DefaultQuadParticle.plShader), so
+// they take it only where the pass binds none.
+#  ifdef RENDER_PASS
+#    if RENDER_PASS == RENDER_PASS_FORWARD || RENDER_PASS == RENDER_PASS_EDITOR
+#      define LIGHTING_SKY_FROM_GI_VOLUME true
+#      ifdef PARTICLE_LIGHTING_MODE
+#        ifdef PARTICLE_RENDER_MODE
+#          if RENDER_PASS == RENDER_PASS_FORWARD && PARTICLE_LIGHTING_MODE == PARTICLE_LIGHTING_MODE_SURFACE && (PARTICLE_RENDER_MODE == PARTICLE_RENDER_MODE_MASKED || PARTICLE_RENDER_MODE == PARTICLE_RENDER_MODE_OPAQUE)
+#            undef LIGHTING_SKY_FROM_GI_VOLUME
+#            define LIGHTING_SKY_FROM_GI_VOLUME (GIForwardEnabled == 0u)
+#          endif
+#        endif
+#      endif
+#    endif
+#  endif
 #  include <Shaders/Common/Lighting.h>
 #elif SHADING_QUALITY == SHADING_QUALITY_SIMPLIFIED
 #  include <Shaders/Common/LightingSimplified.h>
@@ -269,8 +285,12 @@ float3 CalculateParticleLightingAtPixel(float3 pixelPosition, float3 worldPositi
   totalLight *= (1.0f / PI);
 #endif
 
-  // sky light in ambient cube basis
+  // sky light in ambient cube basis, from the GI volume where Lighting.h takes it from there
+#if SHADING_QUALITY == SHADING_QUALITY_NORMAL
+  float3 skyLight = LightingSkyAmbient(worldPosition, worldNormal, EvaluateAmbientCube(SkyIrradianceTexture, SkyIrradianceIndex, worldNormal).rgb) * indirectLightModulation;
+#else
   float3 skyLight = EvaluateAmbientCube(SkyIrradianceTexture, SkyIrradianceIndex, worldNormal).rgb * indirectLightModulation;
+#endif
   totalLight += skyLight;
 
   return totalLight;
