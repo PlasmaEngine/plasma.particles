@@ -82,6 +82,11 @@ o
 	u3 %v{2}
 	p
 	{
+		plVarianceTypeFloat %Aspect
+		{
+			f %Variance{0}
+			f %Value{1}
+		}
 		plVarianceTypeFloat %Size
 		{
 			f %Variance{0.6}
