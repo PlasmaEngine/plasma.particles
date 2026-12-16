@@ -43,6 +43,10 @@ void plParticleInitializerFactory_RandomSize::CopyInitializerProperties(plPartic
   pInitializer->m_Mode = m_Mode;
   pInitializer->m_Size = m_Size;
   pInitializer->m_Aspect = m_Aspect;
+  // The property cannot be set below 0.01, so 0 means it was never set, as in effects made from a template that left it
+  // out: such quads are square, not stretched to a hundredth of their width.
+  if (pInitializer->m_Aspect.m_Value <= 0.0f)
+    pInitializer->m_Aspect.m_Value = 1.0f;
   pInitializer->m_vSizeAxes = m_vSizeAxes;
   pInitializer->m_bSameRandomForAllAxes = m_bSameRandomForAllAxes;
 }
