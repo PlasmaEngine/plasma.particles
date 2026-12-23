@@ -4,6 +4,7 @@
 #include <Core/ResourceManager/Resource.h>
 #include <Core/ResourceManager/ResourceManager.h>
 #include <Core/World/World.h>
+#include <Foundation/Profiling/Profiling.h>
 #include <Foundation/Threading/Lock.h>
 #include <Foundation/Threading/JobSystem.h>
 #include <ParticlePlugin/Components/ParticleComponent.h>
@@ -79,6 +80,15 @@ void plParticleWorldModule::Initialize()
   }
 
   {
+    auto raysDesc = PL_CREATE_MODULE_UPDATE_FUNCTION_DESC(plParticleWorldModule::FinishPhysicsEffects, this);
+    raysDesc.m_Phase = plWorldModule::UpdateFunctionDesc::Phase::PreAsync;
+    raysDesc.m_bOnlyUpdateWhenSimulating = true;
+    raysDesc.m_fPriority = -99000.0f; // as late as possible, but before the physics step starts at -100000
+
+    RegisterUpdateFunction(raysDesc);
+  }
+
+  {
     auto finishDesc = PL_CREATE_MODULE_UPDATE_FUNCTION_DESC(plParticleWorldModule::EnsureUpdatesFinished, this);
     finishDesc.m_Phase = plWorldModule::UpdateFunctionDesc::Phase::PostTransform;
     finishDesc.m_bOnlyUpdateWhenSimulating = true;
@@ -112,9 +122,13 @@ void plParticleWorldModule::Deinitialize()
 void plParticleWorldModule::EnsureUpdatesFinished(const plWorldModule::UpdateContext& context)
 {
   // do NOT lock here, otherwise tasks cannot enter the lock
-  m_EffectUpdateJob.Wait();
+  {
+    PL_PROFILE_SCOPE("Wait for Particle Updates");
+    m_EffectUpdateJob.Wait();
+  }
 
   {
+    PL_PROFILE_SCOPE("Particle Bounds");
     PL_LOCK(m_Mutex);
 
     // The simulation tasks are done and the game objects have their global transform updated at this point, so we can push the transform
@@ -277,6 +291,7 @@ void plParticleWorldModule::WorldClear()
 
   PL_LOCK(m_Mutex);
 
+  m_PhysicsEffects.Clear();
   m_FinishingEffects.Clear();
   m_NeedFinisherComponent.Clear();
 
