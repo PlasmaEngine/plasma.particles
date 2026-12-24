@@ -3,7 +3,9 @@
 #include <Core/ResourceManager/ResourceHandle.h>
 #include <Core/World/WorldModule.h>
 #include <Foundation/Containers/IdTable.h>
+#include <Foundation/Threading/AtomicInteger.h>
 #include <Foundation/Threading/JobSystem.h>
+#include <Foundation/Time/Time.h>
 #include <ParticlePlugin/Effect/ParticleEffectInstance.h>
 #include <ParticlePlugin/Events/ParticleEvent.h>
 #include <ParticlePlugin/ParticlePluginDLL.h>
@@ -102,6 +104,13 @@ private:
   void UpdateEffects(const plWorldModule::UpdateContext& context);
   void EnsureUpdatesFinished(const plWorldModule::UpdateContext& context);
 
+  /// Finishes the effects in m_PhysicsEffects before the physics step starts. The step locks every body until it
+  /// ends, so a ray cast during it would block its worker for the whole step.
+  void FinishPhysicsEffects(const plWorldModule::UpdateContext& context);
+
+  /// Updates effects from m_PhysicsEffects until all are taken. Runs on several threads at once.
+  void ExecutePhysicsEffects();
+
   void DestroyFinishedEffects();
   void CreateFinisherComponent(plParticleEffectInstance* pEffect);
   void ResourceEventHandler(const plResourceEvent& e);
@@ -137,4 +146,11 @@ private:
 
   plMutex m_RetiredReadbacksMutex;
   plDynamicArray<RetiredReadback> m_RetiredReadbacks;
+
+  // The effects of this update that cast rays into the physics world. Written before the update jobs start,
+  // read-only while they run; each job takes the next index until none is left.
+  plDynamicArray<plParticleEffectInstance*> m_PhysicsEffects;
+  plTime m_PhysicsEffectsTimeStep;
+  plAtomicInteger32 m_iNextPhysicsEffect;
+  plAtomicInteger32 m_iUnfinishedPhysicsEffects;
 };

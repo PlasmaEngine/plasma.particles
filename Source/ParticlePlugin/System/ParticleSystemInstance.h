@@ -56,6 +56,9 @@ public:
   /// The render types; a lowered system has one plParticleTypeGPU.
   plArrayPtr<plParticleType* const> GetTypes() const { return m_Types; }
 
+  /// The behaviors that run on the CPU; a lowered system has none.
+  plArrayPtr<plParticleBehavior* const> GetBehaviors() const { return m_Behaviors; }
+
   plArrayPtr<plParticleEmitter* const> GetEmitters() const { return m_Emitters; }
 
   /// How long the last Update took on the CPU, for the editor's stats.

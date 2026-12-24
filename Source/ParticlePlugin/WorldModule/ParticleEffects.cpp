@@ -1,7 +1,10 @@
 #include <ParticlePlugin/ParticlePluginPCH.h>
 
+#include <Core/Interfaces/PhysicsWorldModule.h>
 #include <Core/World/World.h>
 #include <Foundation/Configuration/CVar.h>
+#include <Foundation/Profiling/Profiling.h>
+#include <Foundation/Threading/ThreadUtils.h>
 #include <Foundation/Utilities/Stats.h>
 #include <GameEngine/Animation/Skeletal/AnimatedMeshComponent.h>
 #include <ParticlePlugin/Components/ParticleForceFieldComponent.h>
@@ -13,6 +16,7 @@
 
 plCVarInt cvar_ParticlesMaxParticles("Particles.MaxParticles", 0, plCVarFlags::Save, "World particle budget: Cosmetic effects scale their spawn counts down when the total exceeds this (0 = unlimited).");
 plCVarInt cvar_ParticlesLodUpdateInterval("Particles.LodUpdateInterval", 1, plCVarFlags::Save, "1 = Colour Gradient and Fade Out update every frame up close, every 2nd frame from 15 m and every 4th from 30 m. 0 = every 2nd frame at any distance.");
+plCVarBool cvar_ParticlesRaycastsBeforePhysics("Particles.RaycastsBeforePhysics", false, plCVarFlags::Default, "Finish the effects that cast rays into the physics world before the physics step starts, instead of letting their rays wait for the step.");
 
 namespace
 {
@@ -156,7 +160,13 @@ bool plParticleWorldModule::TryGetEffectInstance(const plParticleEffectHandle& h
 
 void plParticleWorldModule::UpdateEffects(const plWorldModule::UpdateContext& context)
 {
+  // The update jobs read m_PhysicsEffects, so none may be left when it changes. Waits before locking, because the jobs
+  // can need the lock.
+  m_EffectUpdateJob.Wait();
+
   PL_LOCK(m_Mutex);
+
+  m_PhysicsEffects.Clear();
 
   FreeRetiredReadbacks(false);
   DestroyFinishedEffects();
@@ -235,7 +245,22 @@ void plParticleWorldModule::UpdateEffects(const plWorldModule::UpdateContext& co
   plStats::SetStat("Particles/ActiveEffects", uiActiveEffects);
   plStats::SetStat("Particles/BudgetSpawnScale", fBudgetScale);
 
+  // without a physics module no ray is cast
+  const bool bRaysBeforePhysics = cvar_ParticlesRaycastsBeforePhysics && GetCachedWorldModule(plGetStaticRTTI<plPhysicsWorldModuleInterface>()) != nullptr;
+
+  plHybridArray<plParticleEffectInstance*, 64> otherEffects;
+
   const plTime tDiff = GetWorld()->GetClock().GetTimeDiff();
+
+  auto DispatchUpdate = [this, tDiff](plParticleEffectInstance* pEffect)
+  {
+    m_EffectUpdateJob.GetCounter()->Add(1);
+    Plasma::JobSystem::DispatchOnHandle(
+      m_EffectUpdateJob, [pEffect, tDiff]()
+      { pEffect->ExecuteUpdateJob(tDiff); },
+      Plasma::JobLane::Worker, Plasma::JobFlags::None, "Particle Effect Update");
+  };
+
   for (plUInt32 i = 0; i < m_ParticleEffects.GetCount(); ++i)
   {
     if (!m_ParticleEffects[i].ShouldBeUpdated())
@@ -290,15 +315,89 @@ void plParticleWorldModule::UpdateEffects(const plWorldModule::UpdateContext& co
 
     effect.ProcessEventQueues();
 
-    plParticleEffectInstance* pEffect = &effect;
-    m_EffectUpdateJob.GetCounter()->Add(1);
-    Plasma::JobSystem::DispatchOnHandle(
-      m_EffectUpdateJob, [pEffect, tDiff]()
-      { pEffect->ExecuteUpdateJob(tDiff); },
-      Plasma::JobLane::Worker, Plasma::JobFlags::None, "Particle Effect Update");
+    if (bRaysBeforePhysics && effect.CastsPhysicsRays())
+    {
+      m_PhysicsEffects.PushBack(&effect);
+    }
+    else if (bRaysBeforePhysics)
+    {
+      otherEffects.PushBack(&effect);
+    }
+    else
+    {
+      DispatchUpdate(&effect);
+    }
+  }
+
+  // The effects with physics rays go first: FinishPhysicsEffects() needs them done before the physics step starts.
+  if (!m_PhysicsEffects.IsEmpty())
+  {
+    m_PhysicsEffectsTimeStep = tDiff;
+    m_iNextPhysicsEffect = 0;
+    m_iUnfinishedPhysicsEffects = static_cast<plInt32>(m_PhysicsEffects.GetCount());
+
+    const plUInt32 uiNumJobs = plMath::Min(m_PhysicsEffects.GetCount(), Plasma::JobSystem::GetWorkerCount(Plasma::JobLane::Worker));
+
+    for (plUInt32 i = 0; i < uiNumJobs; ++i)
+    {
+      m_EffectUpdateJob.GetCounter()->Add(1);
+      Plasma::JobSystem::DispatchOnHandle(
+        m_EffectUpdateJob, [this]()
+        { ExecutePhysicsEffects(); },
+        Plasma::JobLane::Worker, Plasma::JobFlags::HighPriority, "Particle Raycast Effects");
+    }
+  }
+
+  for (plParticleEffectInstance* pEffect : otherEffects)
+  {
+    DispatchUpdate(pEffect);
   }
 
   m_EffectUpdateJob.Decrement(1);
+}
+
+void plParticleWorldModule::ExecutePhysicsEffects()
+{
+  const plInt32 iNumEffects = static_cast<plInt32>(m_PhysicsEffects.GetCount());
+
+  while (true)
+  {
+    const plInt32 iEffect = m_iNextPhysicsEffect.PostIncrement();
+
+    if (iEffect >= iNumEffects)
+      return;
+
+    m_PhysicsEffects[static_cast<plUInt32>(iEffect)]->ExecuteUpdateJob(m_PhysicsEffectsTimeStep);
+    m_iUnfinishedPhysicsEffects.Decrement();
+  }
+}
+
+void plParticleWorldModule::FinishPhysicsEffects(const plWorldModule::UpdateContext& context)
+{
+  if (m_PhysicsEffects.IsEmpty())
+    return;
+
+  PL_PROFILE_SCOPE("Finish Particle Raycasts");
+
+  // do NOT lock m_Mutex here, the effects may need it
+  ExecutePhysicsEffects();
+
+  // Only effects that already run on a worker are left, and those take a fraction of a millisecond. Helping with other
+  // jobs could pick up a much longer one, so just spin.
+  const plTime tSpinEnd = plTime::Now() + plTime::MakeFromMilliseconds(1.0);
+
+  while (m_iUnfinishedPhysicsEffects > 0)
+  {
+    if (plTime::Now() > tSpinEnd)
+    {
+      // an effect may itself wait for a job, for example to load a resource, which can need this thread's help
+      Plasma::JobSystem::WaitForCondition([this]() -> bool
+        { return m_iUnfinishedPhysicsEffects <= 0; });
+      break;
+    }
+
+    plThreadUtils::YieldHardwareThread();
+  }
 }
 
 void plParticleWorldModule::DestroyFinishedEffects()

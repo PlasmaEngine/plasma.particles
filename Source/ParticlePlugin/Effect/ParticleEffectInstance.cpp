@@ -6,6 +6,7 @@
 #include <Foundation/Configuration/CVar.h>
 #include <Foundation/Profiling/Profiling.h>
 #include <Foundation/Time/Clock.h>
+#include <ParticlePlugin/Behavior/ParticleBehavior_Raycast.h>
 #include <ParticlePlugin/Effect/ParticleEffectDescriptor.h>
 #include <ParticlePlugin/Effect/ParticleEffectInstance.h>
 #include <ParticlePlugin/Emitter/ParticleEmitter.h>
@@ -736,6 +737,23 @@ bool plParticleEffectInstance::CastsShadows() const
     for (const plParticleType* pType : pSystem->GetTypes())
     {
       if (pType->CastsShadows())
+        return true;
+    }
+  }
+
+  return false;
+}
+
+bool plParticleEffectInstance::CastsPhysicsRays() const
+{
+  for (const plParticleSystemInstance* pSystem : m_ParticleSystems)
+  {
+    if (pSystem == nullptr)
+      continue;
+
+    for (const plParticleBehavior* pBehavior : pSystem->GetBehaviors())
+    {
+      if (pBehavior->IsInstanceOf<plParticleBehavior_Raycast>())
         return true;
     }
   }

@@ -119,6 +119,9 @@ public:
   /// Whether any system has a type that draws into shadow maps (masked or opaque, with Cast Shadows).
   bool CastsShadows() const;
 
+  /// Whether the update of any system casts rays into the physics world.
+  bool CastsPhysicsRays() const;
+
   /// @name Transform Related
   /// @{
 public:
