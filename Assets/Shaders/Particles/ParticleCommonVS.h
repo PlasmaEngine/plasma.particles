@@ -226,12 +226,12 @@ float3 CalculateParticleLightingAtPixel(float3 pixelPosition, float3 worldPositi
     plPerLightData lightData = perLightDataBuffer[lightIndex];
     uint type = (lightData.colorAndType >> 24) & 0xFF;
 
-    [branch] if (type <= LIGHT_TYPE_DIR)
+    [branch] if (type != LIGHT_TYPE_FILL_ADDITIVE && type != LIGHT_TYPE_FILL_MODULATE_INDIRECT)
     {
       float3 lightVector;
       float attenuation = 1.0;
       float distanceToLight = 1.0;
-      float NdotL = EvaluatePBRLight(worldPosition, worldNormal, lightData, type, lightVector, attenuation, distanceToLight);
+      float NdotL = EvaluateLightAtPoint(worldPosition, worldNormal, lightData, type, lightVector, attenuation, distanceToLight);
       attenuation *= saturate(lerp(1, NdotL, LightDirectionality));
 
       [branch] if (attenuation > 0.0f)

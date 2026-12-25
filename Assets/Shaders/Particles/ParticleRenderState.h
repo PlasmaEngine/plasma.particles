@@ -87,6 +87,16 @@ CullMode = CullMode_None
 #endif
 
 #if defined(RENDER_PASS) && RENDER_PASS == RENDER_PASS_OVERDRAW
+      // Game overdraw: particles count where they are in front of the opaque depth, which they do not write.
+      BlendingEnabled0 = true
+      SourceBlend0 = Blend_One
+      DestBlend0 = Blend_One
+      SourceBlendAlpha0 = Blend_One
+      DestBlendAlpha0 = Blend_One
+      DepthTest = true
+      DepthTestFunc = CompareFunc_LessEqual
+      DepthWrite = false
+#elif defined(RENDER_PASS) && RENDER_PASS == RENDER_PASS_OVERDRAW_RAW
       BlendingEnabled0 = true
       SourceBlend0 = Blend_One
       DestBlend0 = Blend_One

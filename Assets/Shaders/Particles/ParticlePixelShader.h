@@ -123,7 +123,7 @@ PARTICLE_PS_OUT main(PS_IN Input)
 #  else
   float opacity = GetParticleOpacity();
   float proximityFade = 1.0;
-#    if !(defined(RENDER_PASS) && RENDER_PASS == RENDER_PASS_OVERDRAW) && CAMERA_MODE != CAMERA_MODE_ORTHO
+#    if !(defined(RENDER_PASS) && (RENDER_PASS == RENDER_PASS_OVERDRAW || RENDER_PASS == RENDER_PASS_OVERDRAW_RAW)) && CAMERA_MODE != CAMERA_MODE_ORTHO
   proximityFade = CalcProximityFadeOut(Input.Position);
   opacity *= proximityFade;
 #    endif
@@ -173,7 +173,7 @@ float4 ShadeParticle(PS_IN Input, float opacity, float proximityFade)
 #    endif
 #  endif
 
-#  if defined(RENDER_PASS) && RENDER_PASS == RENDER_PASS_OVERDRAW
+#  if defined(RENDER_PASS) && (RENDER_PASS == RENDER_PASS_OVERDRAW || RENDER_PASS == RENDER_PASS_OVERDRAW_RAW)
   return float4(0.04, 0.01, 0.001, 0.0);
 #  elif defined(RENDER_PASS) && RENDER_PASS == RENDER_PASS_GEOMETRY_ID
   return float4(0.08, 0.08, 0.08, 1.0);
@@ -225,7 +225,8 @@ float4 ShadeParticle(PS_IN Input, float opacity, float proximityFade)
   }
   else if (RenderPass == EDITOR_RENDER_PASS_DEPTH)
   {
-    float depth = Input.Position.w * ClipPlanes.z;
+    // Logarithmic view distance, as in the material depth view.
+    float depth = saturate(log2(1.0 + Input.Position.w) / log2(1.0 + ClipPlanes.y));
     return float4(SrgbToLinear(depth), 1);
   }
   else

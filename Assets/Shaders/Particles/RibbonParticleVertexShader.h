@@ -110,7 +110,7 @@ VS_OUT main(uint VertexID : SV_VertexID, uint InstanceID : SV_InstanceID)
   ret.Color0.rgb *= diffuseLight;
 #  endif
 
-  ret.FogAmount = GetFogAmount(worldPosition.xyz);
+  ret.FogAmount = GetSurfaceFogAmount(worldPosition.xyz);
   ret.Life = pointLife;
   ret.Variation = 0.0;
 
